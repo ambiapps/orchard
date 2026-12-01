@@ -17,25 +17,56 @@ struct SharedBuild: Codable, Hashable, Sendable, Identifiable {
 struct SharedPipeline: Codable, Hashable, Sendable, Identifiable {
     var id: UUID
     var name: String
+    /// The builds of the branch the builder follows.
     var builds: [SharedBuild]
-    /// Builds of the branch's open pull requests, when the builder builds them; nil from a
-    /// builder that doesn't (or runs Orchard 1.0.21 or earlier).
-    var pullRequests: [SharedPullRequest]?
+    /// The branch the builder follows. Nil from a builder that doesn't let clients choose a
+    /// branch, or runs Orchard 1.0.21 or earlier.
+    var branch: String?
+    /// The other branches a client may choose (`BranchRequest`); nil when it may not.
+    var branches: [String]?
+    /// Builds of branches clients asked for.
+    var branchBuilds: [SharedBranch]?
 }
 
-/// A pull request the builder built, with the builds of its newest head that built.
-struct SharedPullRequest: Codable, Hashable, Sendable, Identifiable {
-    var number: Int
-    var title: String
-    var author: String?
-    var url: String?
-    var branch: String?
+/// A branch a client asked the builder for, with the builds of its newest head that built.
+struct SharedBranch: Codable, Hashable, Sendable, Identifiable {
+    var name: String
     /// The head commit last built. A platform that failed to build for it may still have the
     /// build of an earlier commit; each build says which commit it is.
     var commit: String
     var builds: [SharedBuild]
 
-    var id: Int { number }
+    var id: String { name }
+}
+
+/// What a client sends with `POST /v1/branches`: build this branch for me. Sent on each check
+/// while the client follows the branch; the builder stops building it a day after the last one.
+struct BranchRequest: Codable, Equatable, Sendable {
+    var pipeline: UUID
+    var branch: String
+}
+
+/// The builder's answer to a `BranchRequest`.
+struct BranchRequestResult: Codable, Equatable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case accepted
+        /// The remote has no such branch.
+        case unknownBranch
+        /// The builder doesn't let clients choose a branch of this pipeline, or runs an Orchard
+        /// that doesn't know the request.
+        case unavailable
+        case failed
+
+        /// A status a later version adds counts as a failure.
+        init(from decoder: Decoder) throws {
+            self = Status(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .failed
+        }
+    }
+    var status: Status
+    var message: String?
+
+    static let accepted = BranchRequestResult(status: .accepted)
+    static let unavailable = BranchRequestResult(status: .unavailable)
 }
 
 /// What `GET /v1/builds` returns.
@@ -183,74 +214,108 @@ enum SharedBuilds {
             .sorted { $0.build.builtAt > $1.build.builtAt }
     }
 
-    // MARK: Pull requests
+    // MARK: Branches clients ask for
 
-    /// `Pipelines/<id>/PullRequests/<number>/`: a pull request's builds, like the branch's,
-    /// and `pull-request.info` (JSON) once one of its heads has built. Outside `Shared`, so that
-    /// pruning the branch's platforms leaves them alone.
-    static func pullRequestsDirectory(pipeline id: UUID, root: URL = Paths.pipelines) -> URL {
-        root.appendingPathComponent("\(id.uuidString)/PullRequests", isDirectory: true)
+    /// The branches a client may choose, which the catalog lists.
+    struct BranchList: Codable, Equatable, Sendable {
+        /// The branch the pipeline follows.
+        var branch: String
+        var available: [String]
     }
 
-    private static func pullRequestDirectory(_ number: Int, pipeline id: UUID, root: URL) -> URL {
-        pullRequestsDirectory(pipeline: id, root: root).appendingPathComponent("\(number)", isDirectory: true)
+    /// `Pipelines/<id>/Branches/`: `branches.list` (a `BranchList`) and one folder per branch a
+    /// client asked for, laid out like `Shared/`, plus `branch.info` once one of its heads has
+    /// built. Outside `Shared/`, so pruning the pipeline's own platforms leaves them alone.
+    static func branchesDirectory(pipeline id: UUID, root: URL = Paths.pipelines) -> URL {
+        root.appendingPathComponent("\(id.uuidString)/Branches", isDirectory: true)
     }
 
-    private static func pullRequestInfoURL(in directory: URL) -> URL {
-        directory.appendingPathComponent("pull-request.info")
+    /// Branch names have slashes, and the disk usually ignores case; percent-encoding all but
+    /// lowercase letters and digits makes one folder of each branch.
+    private static func branchDirectory(_ branch: String, pipeline id: UUID, root: URL) -> URL? {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789")
+        guard let name = branch.addingPercentEncoding(withAllowedCharacters: allowed), !name.isEmpty
+        else { return nil }
+        return branchesDirectory(pipeline: id, root: root).appendingPathComponent(name, isDirectory: true)
     }
 
-    /// Zips `product` as the pull request's build for `platform`. Call `finishPullRequest`
-    /// after its platforms are built.
+    private struct BranchInfo: Codable {
+        var name: String
+        var commit: String
+    }
+
+    private static func branchListURL(pipeline id: UUID, root: URL) -> URL {
+        branchesDirectory(pipeline: id, root: root).appendingPathComponent("branches.list")
+    }
+
+    /// Says which branches clients may choose; nil stops offering any.
+    static func listBranches(_ list: BranchList?, pipeline id: UUID, root: URL = Paths.pipelines) {
+        let url = branchListURL(pipeline: id, root: root)
+        guard let list else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(list).write(to: url, options: .atomic)
+    }
+
+    static func branchList(pipeline id: UUID, root: URL = Paths.pipelines) -> BranchList? {
+        try? JSONDecoder().decode(BranchList.self, from: Data(contentsOf: branchListURL(pipeline: id, root: root)))
+    }
+
+    /// Zips `product` as `branch`'s build for `platform`. Call `finishBranch` after its
+    /// platforms are built.
     @discardableResult
-    static func publish(_ product: BuiltProduct, platform: BuildPlatform, subject: String?, pullRequest: PullRequest,
-                        pipeline: PipelineConfig, root: URL = Paths.pipelines) async throws -> SharedBuild {
-        try await publish(product, platform: platform, commit: pullRequest.headCommit, subject: subject,
-                          pipelineName: pipeline.name,
-                          in: pullRequestDirectory(pullRequest.number, pipeline: pipeline.id, root: root))
+    static func publish(_ product: BuiltProduct, platform: BuildPlatform, commit: String, subject: String?,
+                        branch: String, pipeline: PipelineConfig, root: URL = Paths.pipelines) async throws -> SharedBuild {
+        guard let directory = branchDirectory(branch, pipeline: pipeline.id, root: root) else { throw BuilderError.notFound }
+        return try await publish(product, platform: platform, commit: commit, subject: subject,
+                                 pipelineName: pipeline.name, in: directory)
     }
 
-    /// Records `pullRequest`'s head as built, so clients see the pull request and the builder
-    /// doesn't build that head again.
-    static func finishPullRequest(_ pullRequest: PullRequest, pipeline id: UUID, root: URL = Paths.pipelines) throws {
-        let directory = pullRequestDirectory(pullRequest.number, pipeline: id, root: root)
+    /// Records `commit` as `branch`'s built head, so clients see the branch's builds and the
+    /// builder doesn't build that head again.
+    static func finishBranch(_ branch: String, commit: String, pipeline id: UUID, root: URL = Paths.pipelines) throws {
+        guard let directory = branchDirectory(branch, pipeline: id, root: root) else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(pullRequest).write(to: pullRequestInfoURL(in: directory), options: .atomic)
+        try JSONEncoder().encode(BranchInfo(name: branch, commit: commit))
+            .write(to: directory.appendingPathComponent("branch.info"), options: .atomic)
     }
 
-    /// The pipeline's built pull requests, most recently built first.
-    static func pullRequests(pipeline id: UUID, root: URL = Paths.pipelines) -> [SharedPullRequest] {
-        let base = pullRequestsDirectory(pipeline: id, root: root)
+    /// The pipeline's built branches, most recently built first.
+    static func branchBuilds(pipeline id: UUID, root: URL = Paths.pipelines) -> [SharedBranch] {
+        let base = branchesDirectory(pipeline: id, root: root)
         return ((try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [])
-            .compactMap { directory -> (SharedPullRequest, Date)? in
+            .compactMap { directory -> (SharedBranch, Date)? in
                 guard let info = try? JSONDecoder().decode(
-                    PullRequest.self, from: Data(contentsOf: pullRequestInfoURL(in: directory))) else { return nil }
+                    BranchInfo.self, from: Data(contentsOf: directory.appendingPathComponent("branch.info"))),
+                    branchDirectory(info.name, pipeline: id, root: root)?.lastPathComponent == directory.lastPathComponent
+                else { return nil }
                 let builds = entries(in: directory).map(\.build)
                 guard let newest = builds.first else { return nil }
-                return (SharedPullRequest(number: info.number, title: info.title, author: info.author, url: info.url,
-                                          branch: info.headBranch, commit: info.headCommit, builds: builds),
-                        newest.builtAt)
+                return (SharedBranch(name: info.name, commit: info.commit, builds: builds), newest.builtAt)
             }
             .sorted { $0.1 > $1.1 }
             .map(\.0)
     }
 
-    /// The head commit last built of each pull request, by number.
-    static func builtPullRequests(pipeline id: UUID, root: URL = Paths.pipelines) -> [Int: String] {
-        Dictionary(pullRequests(pipeline: id, root: root).map { ($0.number, $0.commit) }) { first, _ in first }
+    /// The head commit last built of each branch, by name.
+    static func builtBranches(pipeline id: UUID, root: URL = Paths.pipelines) -> [String: String] {
+        Dictionary(branchBuilds(pipeline: id, root: root).map { ($0.name, $0.commit) }) { first, _ in first }
     }
 
-    /// Deletes the builds of pull requests not in `keeping` (closed, merged, or no longer among
-    /// the most recently updated); of all of them when it's empty.
-    static func removePullRequests(pipeline id: UUID, keeping: Set<Int> = [], root: URL = Paths.pipelines) {
+    /// Stops offering branches: deletes the list and every branch's builds.
+    static func removeBranches(pipeline id: UUID, root: URL = Paths.pipelines) {
+        try? FileManager.default.removeItem(at: branchesDirectory(pipeline: id, root: root))
+    }
+
+    /// Deletes the builds of branches not in `keeping`.
+    static func removeBranchBuilds(pipeline id: UUID, keeping: Set<String>, root: URL = Paths.pipelines) {
         let fm = FileManager.default
-        let base = pullRequestsDirectory(pipeline: id, root: root)
-        guard !keeping.isEmpty else {
-            try? fm.removeItem(at: base)
-            return
-        }
+        let base = branchesDirectory(pipeline: id, root: root)
+        let kept = Set(keeping.compactMap { branchDirectory($0, pipeline: id, root: root)?.lastPathComponent })
         for name in (try? fm.contentsOfDirectory(atPath: base.path)) ?? []
-        where !(Int(name).map(keeping.contains) ?? false) {
+        where name != "branches.list" && !kept.contains(name) {
             try? fm.removeItem(at: base.appendingPathComponent(name))
         }
     }
@@ -282,7 +347,7 @@ enum SharedBuilds {
         for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] {
             guard let id = UUID(uuidString: name) else { continue }
             remove(pipeline: id, root: root)
-            removePullRequests(pipeline: id, root: root)
+            removeBranches(pipeline: id, root: root)
         }
     }
 
@@ -298,9 +363,14 @@ enum SharedBuilds {
         return ids.compactMap { id -> SharedPipeline? in
             let entries = entries(in: directory(pipeline: id, root: root))
             guard let name = names[id] ?? entries.first?.pipeline else { return nil }
-            let pullRequests = pullRequests(pipeline: id, root: root)
-            return SharedPipeline(id: id, name: name, builds: entries.map(\.build),
-                                  pullRequests: pullRequests.isEmpty ? nil : pullRequests)
+            var pipeline = SharedPipeline(id: id, name: name, builds: entries.map(\.build))
+            // Only while the builder lets clients choose; the builds go with the list.
+            if let list = branchList(pipeline: id, root: root) {
+                pipeline.branch = list.branch
+                pipeline.branches = list.available
+                pipeline.branchBuilds = branchBuilds(pipeline: id, root: root)
+            }
+            return pipeline
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -308,11 +378,9 @@ enum SharedBuilds {
     /// The archive of `build`, if it's still one the pipeline shares.
     static func archive(pipeline id: UUID, build: UUID, root: URL = Paths.pipelines) -> URL? {
         let fm = FileManager.default
-        let pullRequests = pullRequestsDirectory(pipeline: id, root: root)
+        let branches = branchesDirectory(pipeline: id, root: root)
         let directories = [directory(pipeline: id, root: root)]
-            + ((try? fm.contentsOfDirectory(atPath: pullRequests.path)) ?? [])
-                .filter { Int($0) != nil }
-                .map { pullRequests.appendingPathComponent($0, isDirectory: true) }
+            + ((try? fm.contentsOfDirectory(at: branches, includingPropertiesForKeys: nil)) ?? [])
         return directories.map { archiveURL(build, in: $0) }.first { fm.fileExists(atPath: $0.path) }
     }
 
@@ -338,6 +406,8 @@ enum BuilderError: LocalizedError, Equatable {
     case notFound
     case status(Int)
     case notShared
+    case unknownBranch(String)
+    case branchUnavailable(String?)
     case noBuild
     case badArchive
     case notAppleSigned
@@ -351,6 +421,8 @@ enum BuilderError: LocalizedError, Equatable {
         case .notFound: "The builder no longer has that build."
         case .status(let code): "The builder answered with HTTP \(code)."
         case .notShared: "The builder doesn't share this pipeline any more."
+        case .unknownBranch(let branch): "The builder's repository has no branch “\(branch)”."
+        case .branchUnavailable(let message): message ?? "The builder doesn't build other branches of this pipeline."
         case .noBuild: "The builder has no build for the chosen devices yet."
         case .badArchive: "The downloaded build doesn't contain an app."
         case .notAppleSigned: "The device support package isn't signed by Apple, so it wasn't installed."
@@ -380,6 +452,24 @@ struct BuilderClient: Equatable, Sendable {
         }
         try check(response)
         return try JSONDecoder().decode(DeviceRegistrationResult.self, from: data)
+    }
+
+    /// Asks the builder to build a branch of a pipeline. A builder that doesn't know the
+    /// request (Orchard 1.0.21 or earlier) counts as one that doesn't build other branches.
+    func requestBranch(_ branch: BranchRequest) async throws -> BranchRequestResult {
+        var request = request("v1/branches")
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(branch)
+        request.timeoutInterval = 30
+        let (data, response) = try await Self.cancellable { try await URLSession.shared.data(for: request) }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 || status == 405 {
+            return BranchRequestResult(
+                status: .unavailable, message: "The builder runs an older Orchard that can't build other branches.")
+        }
+        try check(response)
+        return try JSONDecoder().decode(BranchRequestResult.self, from: data)
     }
 
     func catalog() async throws -> BuildCatalog {

@@ -11,7 +11,8 @@ struct HTTPRequest: Equatable, Sendable {
     var remoteAddress: String?
     var body = Data()
 
-    /// The largest body the server reads; only a `DeviceRegistrationRequest` has one.
+    /// The largest body the server reads; only a `DeviceRegistrationRequest` or a
+    /// `BranchRequest` has one.
     static let maxBodyLength = 16_384
 
     var contentLength: Int { headers["content-length"].flatMap { Int($0) } ?? 0 }
@@ -46,6 +47,11 @@ struct HTTPResponse: Equatable, Sendable {
         HTTPResponse(status: status, body: .data(Data((text + "\n").utf8)))
     }
 
+    static func json(_ value: some Encodable) -> HTTPResponse {
+        guard let data = try? JSONEncoder().encode(value) else { return .text(500, "Error") }
+        return HTTPResponse(status: 200, contentType: "application/json", body: .data(data))
+    }
+
     var reason: String {
         switch status {
         case 200: "OK"
@@ -71,17 +77,28 @@ struct BuildService: Sendable {
     /// Registers a client's device with the team; nil answers that this builder can't. Gets the
     /// client's name too.
     var registerDevice: (@Sendable (DeviceRegistrationRequest, String) async -> DeviceRegistrationResult)?
+    /// Starts building a branch a client asked for; nil answers that this builder doesn't.
+    /// Gets the client's name too.
+    var requestBranch: (@Sendable (BranchRequest, String) async -> BranchRequestResult)?
 
-    /// Every request, including `POST /v1/devices`, which waits for App Store Connect.
+    /// Every request, including the POSTs: `/v1/devices`, which waits for App Store Connect,
+    /// and `/v1/branches`.
     func respond(to request: HTTPRequest) async -> HTTPResponse {
         if let refusal = refusal(of: request) { return refusal }
-        guard request.method == "POST", request.path == "/v1/devices" else { return route(request) }
-        guard let registration = try? JSONDecoder().decode(DeviceRegistrationRequest.self, from: request.body)
-        else { return .text(400, "Bad request") }
+        guard request.method == "POST" else { return route(request) }
         let client = request.headers[ClientHeader.name.lowercased()]?.removingPercentEncoding ?? "A client"
-        let result = await registerDevice?(registration, client) ?? .unavailable
-        guard let data = try? JSONEncoder().encode(result) else { return .text(500, "Error") }
-        return HTTPResponse(status: 200, contentType: "application/json", body: .data(data))
+        switch request.path {
+        case "/v1/devices":
+            guard let registration = try? JSONDecoder().decode(DeviceRegistrationRequest.self, from: request.body)
+            else { return .text(400, "Bad request") }
+            return .json(await registerDevice?(registration, client) ?? .unavailable)
+        case "/v1/branches":
+            guard let branch = try? JSONDecoder().decode(BranchRequest.self, from: request.body)
+            else { return .text(400, "Bad request") }
+            return .json(await requestBranch?(branch, client) ?? .unavailable)
+        default:
+            return route(request)
+        }
     }
 
     /// A GET request.

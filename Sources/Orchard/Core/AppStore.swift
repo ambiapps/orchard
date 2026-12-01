@@ -265,6 +265,9 @@ final class AppStore {
         service.registerDevice = { [weak self] request, client in
             await self?.registerDevice(request, from: client) ?? .unavailable
         }
+        service.requestBranch = { [weak self] request, client in
+            await self?.requestBranch(request, from: client) ?? .unavailable
+        }
         serverTask = Task { [weak self] in
             // The port of a server that was just stopped takes a moment to come free, so a
             // quick off-and-on tries a few times before giving up.
@@ -490,6 +493,13 @@ final class AppStore {
             log("Couldn't register \(request.name) for \(client): \(error.localizedDescription)")
             return DeviceRegistrationResult(status: .failed, message: error.localizedDescription)
         }
+    }
+
+    /// Builder: a client asks for a branch of one of its pipelines to be built.
+    func requestBranch(_ request: BranchRequest, from client: String) async -> BranchRequestResult {
+        guard sharesBuilds, let runner = pipelines.first(where: { $0.id == request.pipeline && !$0.config.isRemote })
+        else { return BranchRequestResult(status: .failed, message: "The builder doesn't have that pipeline.") }
+        return await runner.requestBranch(request.branch)
     }
 
     /// The name people gave this Mac, e.g. "Office Mac".
