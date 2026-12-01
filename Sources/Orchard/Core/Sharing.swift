@@ -29,6 +29,9 @@ struct SharedPipeline: Codable, Hashable, Sendable, Identifiable {
     /// The branches the builder will build, in order, its own among them; the first one is
     /// being built. Nil when it doesn't offer branches.
     var queue: [String]?
+    /// The head commit of each requested branch whose last build failed, by branch name. Nil
+    /// from a builder on 1.0.22 or earlier.
+    var failedBranches: [String: String]?
 }
 
 /// A branch a client asked the builder for, with the builds of its newest head that built.
@@ -226,6 +229,8 @@ enum SharedBuilds {
         var available: [String]
         /// What the builder will build, in order; the first one is being built.
         var queue: [String]?
+        /// Requested branches whose head failed to build, with that head.
+        var failed: [String: String]?
     }
 
     /// `Pipelines/<id>/Branches/`: `branches.list` (a `BranchList`) and one folder per branch a
@@ -375,6 +380,7 @@ enum SharedBuilds {
                 pipeline.branches = list.available
                 pipeline.branchBuilds = branchBuilds(pipeline: id, root: root)
                 pipeline.queue = list.queue ?? []
+                pipeline.failedBranches = list.failed ?? [:]
             }
             return pipeline
         }

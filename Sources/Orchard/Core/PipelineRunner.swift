@@ -212,6 +212,24 @@ final class PipelineRunner: Identifiable {
         return remote.queue?.firstIndex(of: branch)
     }
 
+    /// Client: the head of the chosen branch that the builder failed to build, unless it's
+    /// in line to be built again.
+    var failedBranchCommit: String? {
+        guard let remote, let branch = config.remoteBranch, branch != remote.branch,
+              buildsAhead == nil, let commit = remote.failedBranches?[branch] else { return nil }
+        return commit
+    }
+
+    /// Client: what the builder is doing about the chosen branch, for the Source section: its
+    /// place in the queue, a failed build, or nothing yet. Nil for the builder's own branch.
+    var branchStatus: String? {
+        guard let remote, let branch = config.remoteBranch, branch != remote.branch else { return nil }
+        if let ahead = buildsAhead { return Self.queueLabel(ahead) }
+        if let commit = failedBranchCommit { return "Build of \(commit.shortSHA) failed on the builder" }
+        if remoteBuilds.isEmpty { return remote.queue == nil ? "Not offered by the builder" : "Asked the builder" }
+        return nil
+    }
+
     /// The builder's builds for this pipeline's devices, newest first; of any platform while
     /// no device is chosen.
     var remoteBuilds: [SharedBuild] {
@@ -234,6 +252,7 @@ final class PipelineRunner: Identifiable {
         if isWaitingForBuild, !status.isBusy, config.isEnabled, let ahead = buildsAhead {
             return Self.queueLabel(ahead)
         }
+        if isWaitingForBuild, !status.isBusy, failedBranchCommit != nil { return "Build failed" }
         if isWaitingForBuild, !status.isBusy { return config.isEnabled ? "Waiting for a build" : "No build yet" }
         if let buildingBranch, status.isBusy { return "\(buildingBranch): \(status.label)" }
         return status.label
@@ -658,11 +677,8 @@ final class PipelineRunner: Identifiable {
         defer { status = config.isEnabled ? .idle : .disabled }
         do {
             guard let builder else { throw BuilderError.notConnected }
-            let catalog = try await builder.catalog()
-            lastCheck = Date()
-            remote = catalog.pipelines.first { $0.id == remoteID }
-            guard let shared = remote else { throw BuilderError.notShared }
-            // Asked on every check, which keeps the builder building the branch.
+            // Asked on every check, which keeps the builder building the branch. Before the
+            // catalog, so a branch just chosen is already in its queue.
             if let branch = config.remoteBranch {
                 let result = try await builder.requestBranch(BranchRequest(pipeline: remoteID, branch: branch))
                 switch result.status {
@@ -671,6 +687,10 @@ final class PipelineRunner: Identifiable {
                 case .unavailable, .failed: throw BuilderError.branchUnavailable(result.message)
                 }
             }
+            let catalog = try await builder.catalog()
+            lastCheck = Date()
+            remote = catalog.pipelines.first { $0.id == remoteID }
+            guard let shared = remote else { throw BuilderError.notShared }
             let chosen = chosenBuilds(of: shared)
             func builds(for devices: [Device]) -> [SharedBuild] {
                 let platforms = Set(devices.map(\.platform))
@@ -862,7 +882,12 @@ final class PipelineRunner: Identifiable {
     /// Tells clients which branches they may choose and what's in line to be built.
     private func saveBranchList() {
         guard sharesBranches, let own = config.branch else { return }
-        SharedBuilds.listBranches(.init(branch: own, available: availableBranches, queue: branchQueue),
+        // Tried and not built, and not in line to be tried again.
+        let failed = attemptedBranches.filter { branch, commit in
+            builtBranches[branch] != commit && !branchQueue.contains(branch)
+        }
+        SharedBuilds.listBranches(.init(branch: own, available: availableBranches, queue: branchQueue,
+                                        failed: failed),
                                   pipeline: config.id, root: sharedRoot)
     }
 
