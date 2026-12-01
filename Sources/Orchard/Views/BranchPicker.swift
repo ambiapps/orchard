@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Which branches match what the user typed: every word of the query, in any order and case,
@@ -63,8 +64,10 @@ struct BranchList: View {
     let choose: (String?) -> Void
 
     @State private var query: String
-    @State private var highlighted: Int?
-    @FocusState private var searchFocused: Bool
+    /// The highlighted row by its branch (`.some(nil)` is the `nil` choice), so it stays on the
+    /// same branch when the list reloads while the popover is open.
+    @State private var highlighted: String??
+    @State private var scrollTarget: String?
 
     init(branches: [String], selection: String?, noneLabel: String?, query: String = "",
          choose: @escaping (String?) -> Void) {
@@ -81,16 +84,16 @@ struct BranchList: View {
         return noneLabel != nil && query.isEmpty ? [nil] + matches : matches
     }
 
+    /// A row's identity in the scroll view; no branch name contains a NUL.
+    private static func id(_ row: String?) -> String { row ?? "\u{0}" }
+
     var body: some View {
         let rows = rows
+        let current = highlightedIndex(in: rows)
         VStack(spacing: 0) {
-            TextField("Search Branches", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .focused($searchFocused)
+            BranchSearchField(text: $query, onMove: { move($0, in: rows) },
+                              onSubmit: { if let current { choose(rows[current]) } })
                 .padding(8)
-                .onSubmit { if let row = highlightedRow(in: rows) { choose(row) } }
-                .onKeyPress(.downArrow) { move(1, in: rows) }
-                .onKeyPress(.upArrow) { move(-1, in: rows) }
                 .onChange(of: query) { highlighted = nil }
             Divider()
             if rows.isEmpty {
@@ -101,7 +104,7 @@ struct BranchList: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                            ForEach(Array(rows.enumerated()), id: \.element) { index, row in
                                 Button { choose(row) } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: "checkmark")
@@ -114,42 +117,98 @@ struct BranchList: View {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                                     .contentShape(Rectangle())
-                                    .foregroundStyle(index == highlightedIndex(in: rows) ? Color.white : .primary)
-                                    .background(index == highlightedIndex(in: rows) ? Color.accentColor : .clear,
+                                    .foregroundStyle(index == current ? Color.white : .primary)
+                                    .background(index == current ? Color.accentColor : .clear,
                                                 in: RoundedRectangle(cornerRadius: 4))
                                 }
                                 .buttonStyle(.plain)
-                                .id(index)
-                                .onHover { if $0 { highlighted = index } }
+                                .id(Self.id(row))
+                                // Hovering only highlights; scrolling here would move rows under the pointer.
+                                .onHover { if $0 { highlighted = .some(row) } }
                             }
                         }
                         .padding(4)
                     }
-                    .onChange(of: highlighted) { if let highlighted { proxy.scrollTo(highlighted) } }
+                    .onAppear { if let current { proxy.scrollTo(Self.id(rows[current]), anchor: .center) } }
+                    .onChange(of: scrollTarget) { if let scrollTarget { proxy.scrollTo(scrollTarget) } }
                 }
                 .frame(maxHeight: 320)
             }
         }
         .frame(width: 300)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { searchFocused = true }
     }
 
-    /// The highlight, defaulting to the chosen row, or the first match while searching.
+    /// The highlighted row: the one hovered or moved to if it's still listed, else the chosen
+    /// row, or the first match while searching.
     private func highlightedIndex(in rows: [String?]) -> Int? {
-        if let highlighted, rows.indices.contains(highlighted) { return highlighted }
+        if let highlighted, let index = rows.firstIndex(of: highlighted) { return index }
         if query.isEmpty { return rows.firstIndex(of: selection) }
         return rows.isEmpty ? nil : 0
     }
 
-    private func highlightedRow(in rows: [String?]) -> String?? {
-        highlightedIndex(in: rows).map { rows[$0] }
+    private func move(_ step: Int, in rows: [String?]) {
+        guard !rows.isEmpty else { return }
+        let current = highlightedIndex(in: rows) ?? (step > 0 ? -1 : rows.count)
+        let row = rows[min(max(current + step, 0), rows.count - 1)]
+        highlighted = .some(row)
+        scrollTarget = Self.id(row)
+    }
+}
+
+/// An `NSSearchField` that takes focus when it appears and hands the arrow keys and Return to
+/// the list. A SwiftUI `TextField` can't: its field editor uses the arrows to move the caret, so
+/// `onKeyPress` never sees them.
+struct BranchSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let onMove: (Int) -> Void
+    let onSubmit: () -> Void
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = FocusingSearchField()
+        field.placeholderString = "Search Branches"
+        field.delegate = context.coordinator
+        field.sendsSearchStringImmediately = true
+        return field
     }
 
-    private func move(_ step: Int, in rows: [String?]) -> KeyPress.Result {
-        guard !rows.isEmpty else { return .handled }
-        let current = highlightedIndex(in: rows) ?? (step > 0 ? -1 : rows.count)
-        highlighted = min(max(current + step, 0), rows.count - 1)
-        return .handled
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    @MainActor final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: BranchSearchField
+        init(parent: BranchSearchField) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
+            case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
+            case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
+            default: return false
+            }
+            return true
+        }
+    }
+
+    /// Becomes first responder once it's in a window: the popover's window isn't there yet
+    /// when SwiftUI's `onAppear` runs.
+    final class FocusingSearchField: NSSearchField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window === window else { return }
+                window.makeFirstResponder(self)
+            }
+        }
     }
 }
