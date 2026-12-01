@@ -35,6 +35,19 @@ enum Git {
         return output.split(separator: "\n").map(String.init).sorted()
     }
 
+    /// Every branch's head commit, by name, from the remote (or the local branches of a repo
+    /// without remotes). Only full commit hashes are kept.
+    static func branchHeads(in repo: URL) async throws -> [String: String] {
+        let refs: [String: String]
+        if let remote = try await remote(in: repo) {
+            refs = parseRefs(try await Shell.git(["ls-remote", "--heads", remote], in: repo))
+        } else {
+            let output = try await Shell.git(["for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads"], in: repo)
+            refs = parseRefs(output)
+        }
+        return refs.compactMapValues { try? commitSHA($0) }
+    }
+
     /// Current head commit of the branch, asking the remote directly so nothing local changes.
     /// Throws unless the answer is a full commit SHA.
     static func headCommit(of branch: String, in repo: URL) async throws -> String {

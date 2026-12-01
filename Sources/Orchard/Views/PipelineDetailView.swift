@@ -58,6 +58,19 @@ struct PipelineSettingsView: View {
             if runner.config.isRemote {
                 Section("Source") {
                     LabeledContent("Builder", value: runner.config.builderLabel ?? "None")
+                    // Also once the builder stops offering branches, so this Mac can go back.
+                    if let shared = runner.remote, shared.branches != nil || runner.config.remoteBranch != nil {
+                        let branches = shared.branches ?? []
+                        Picker("Branch", selection: $runner.config.remoteBranch) {
+                            Text(shared.branch ?? "The builder's").tag(String?.none)
+                            ForEach(branchOptions(branches), id: \.self) { Text($0).tag(String?.some($0)) }
+                        }
+                        .help("Which branch the builder builds for this Mac")
+                    }
+                    if let ahead = runner.buildsAhead {
+                        LabeledContent("Queue", value: PipelineRunner.queueLabel(ahead))
+                            .help("Builds the builder does before the next one of this branch")
+                    }
                     if let build = runner.remoteBuilds.first {
                         LabeledContent("Latest build") {
                             HStack(spacing: 4) {
@@ -77,6 +90,10 @@ struct PipelineSettingsView: View {
             }
 
             DevicesSection(runner: runner)
+
+            if store.sharesBuilds, !runner.config.isRemote {
+                BranchesSection(runner: runner)
+            }
 
             Section(runner.config.isRemote ? "Updates" : "Polling") {
                 Picker("Check every", selection: $runner.config.pollInterval) {
@@ -176,6 +193,12 @@ struct PipelineSettingsView: View {
             }
     }
 
+    /// The builder's branches, keeping the chosen one even if the builder no longer lists it.
+    private func branchOptions(_ branches: [String]) -> [String] {
+        guard let chosen = runner.config.remoteBranch, !branches.contains(chosen) else { return branches }
+        return [chosen] + branches
+    }
+
     /// Keeps a stored selection visible even if it's not (yet) in the loaded list.
     private func options(_ list: [String], keeping selected: String?) -> [String] {
         guard let selected, !list.contains(selected) else { return list }
@@ -239,6 +262,69 @@ struct PipelineSettingsView: View {
 }
 
 // MARK: - Devices
+
+/// Builder: whether clients may choose another branch of the pipeline, and how each branch
+/// they asked for stands.
+private struct BranchesSection: View {
+    @Bindable var runner: PipelineRunner
+
+    var body: some View {
+        Section {
+            Toggle("Clients can choose a branch", isOn: Binding(
+                get: { runner.config.sharesBranches ?? false },
+                set: { runner.config.sharesBranches = $0 }))
+            if runner.sharesBranches {
+                if let error = runner.branchError {
+                    Text(error).foregroundStyle(.orange).font(.callout)
+                } else if runner.branchRequests.isEmpty {
+                    Text(runner.config.isEnabled ? "No client has asked for a branch" : "Enable the pipeline to build branches for clients")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(runner.branchRequests.sorted { $0.value > $1.value }.map(\.key), id: \.self) { branch in
+                    BranchRow(branch: branch, state: state(of: branch))
+                }
+            }
+        } header: {
+            Text("Branches for Clients")
+        } footer: {
+            Text("A client picks one of the repository's branches, and this Mac builds it for them after \(runner.config.branch ?? "the pipeline's branch"), and again on each new commit. A branch nobody asks for in a day is no longer built.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func state(of branch: String) -> BranchRow.State {
+        let built = runner.builtBranches[branch]
+        if runner.buildingBranch == branch { return .building }
+        // The newest head tried isn't the one built: it failed.
+        if let tried = runner.attemptedBranches[branch], tried != built { return .failed(built: built != nil) }
+        return built == nil ? .waiting : .built
+    }
+}
+
+private struct BranchRow: View {
+    enum State: Equatable { case waiting, building, built, failed(built: Bool) }
+    let branch: String
+    let state: State
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(branch).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            switch state {
+            case .waiting:
+                Image(systemName: "clock").foregroundStyle(.secondary).help("Waiting to be built")
+            case .building:
+                ProgressView().controlSize(.small).help("Building")
+            case .built:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help("Built and shared with clients")
+            case .failed(let built):
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                    .help(built ? "The newest commit failed to build; clients have the one before" : "The build failed; see the deploy list")
+            }
+        }
+    }
+}
 
 private struct DevicesSection: View {
     @Bindable var runner: PipelineRunner

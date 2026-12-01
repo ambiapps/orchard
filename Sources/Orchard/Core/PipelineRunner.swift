@@ -44,8 +44,20 @@ final class PipelineRunner: Identifiable {
             onChange?()
             checkProvisioning()
             if config.isEnabled != oldValue.isEnabled { config.isEnabled ? start() : stop() }
+            if config.sharesBranches != oldValue.sharesBranches {
+                if !sharesBranches {
+                    stopSharingBranches()
+                } else if config.isEnabled {
+                    Task { await checkBranches() }
+                }
+            }
+            if config.remoteBranch != oldValue.remoteBranch {
+                saidWaiting = false
+                lastError = nil
+                if config.isEnabled { Task { await check(force: false) } }
+            }
             if config.keptRuns < oldValue.keptRuns {
-                runs = Array(runs.prefix(config.keptRuns))
+                runs = runs.keepingRuns(config.keptRuns)
                 log = log.keepingRuns(config.keptRuns)
                 history?.replaceLog(with: log)
             }
@@ -93,7 +105,36 @@ final class PipelineRunner: Identifiable {
     @ObservationIgnored private var newDevices: [Device] = []
     @ObservationIgnored private let deployer: DeployAction
     /// Whether this Mac is a builder: each build is then also zipped for its clients. Set by `AppStore`.
-    var sharesBuilds = false
+    var sharesBuilds = false {
+        didSet { if oldValue, !sharesBuilds { stopSharingBranches() } }
+    }
+    /// Builder: the remote's other branches, which clients may choose, as of the last check.
+    /// These are set by `checkBranches`; tests and screenshots set them directly.
+    var availableBranches: [String] = []
+    /// Builder: the branches clients asked for and when they last did. A branch nobody asked
+    /// for in `branchRequestLifetime` stops being built and its builds are deleted.
+    var branchRequests: [String: Date] = [:]
+    static let branchRequestLifetime: TimeInterval = 24 * 3600
+    /// Builder: the branches it will build, in order, its own among them; the first one is being
+    /// built. Clients show their place in it.
+    var branchQueue: [String] = [] {
+        didSet { if branchQueue != oldValue { saveBranchList() } }
+    }
+    /// Builder: the head commit last built of each requested branch, by name.
+    var builtBranches: [String: String] = [:]
+    /// Builder: the head commit last tried of each requested branch, so one that fails to
+    /// build isn't built again until it gets a new commit.
+    var attemptedBranches: [String: String] = [:]
+    /// Builder: the requested branch being built now.
+    var buildingBranch: String?
+    /// Builder: why the branches couldn't be listed.
+    private(set) var branchError: String?
+    @ObservationIgnored private var checkingBranches = false
+    /// Whether `branchRequests` has the branches built before a relaunch, so their builds
+    /// aren't deleted before clients ask again.
+    @ObservationIgnored private var restoredBranchRequests = false
+    /// A device was registered: build the requested branches again too, for the new profile.
+    @ObservationIgnored private var rebuildsBranches = false
     /// The builder a remote pipeline (`config.remoteID`) gets its builds from. Set by `AppStore`.
     @ObservationIgnored var builder: BuilderClient?
     @ObservationIgnored private let sharedRoot: URL
@@ -126,7 +167,9 @@ final class PipelineRunner: Identifiable {
         if config.isEnabled { start() }
     }
 
-    var lastRun: RunRecord? { runs.first }
+    /// The newest run of the pipeline's own branch: a build of a branch a client asked for
+    /// doesn't make the pipeline red.
+    var lastRun: RunRecord? { runs.first { $0.branch == nil } }
 
     private func checkProvisioning() {
         // Runs are newest first; going oldest to newest leaves each platform its newest app.
@@ -154,11 +197,26 @@ final class PipelineRunner: Identifiable {
         if requests != registrationRequests { registrationRequests = requests }
     }
 
+    /// Client: the builds of the branch this pipeline installs: the builder's own, or those of
+    /// `config.remoteBranch`.
+    func chosenBuilds(of shared: SharedPipeline) -> [SharedBuild] {
+        // The builder may have switched to the branch this Mac chose.
+        guard let branch = config.remoteBranch, branch != shared.branch else { return shared.builds }
+        return shared.branchBuilds?.first { $0.name == branch }?.builds ?? []
+    }
+
+    /// Client: how many builds the builder does before the next one of the chosen branch: 0
+    /// while it's being built, nil when it isn't in line.
+    var buildsAhead: Int? {
+        guard let remote, let branch = config.remoteBranch ?? remote.branch else { return nil }
+        return remote.queue?.firstIndex(of: branch)
+    }
+
     /// The builder's builds for this pipeline's devices, newest first; of any platform while
     /// no device is chosen.
     var remoteBuilds: [SharedBuild] {
         let platforms = Set(config.devices.map(\.platform))
-        return (remote?.builds ?? [])
+        return (remote.map(chosenBuilds) ?? [])
             .filter { platforms.isEmpty || platforms.contains($0.platform) }
             .sorted { $0.builtAt > $1.builtAt }
     }
@@ -173,8 +231,21 @@ final class PipelineRunner: Identifiable {
         if case .downloading = status, let downloadProgress {
             return "\(status.label) \(Int(downloadProgress * 100))%"
         }
+        if isWaitingForBuild, !status.isBusy, config.isEnabled, let ahead = buildsAhead {
+            return Self.queueLabel(ahead)
+        }
         if isWaitingForBuild, !status.isBusy { return config.isEnabled ? "Waiting for a build" : "No build yet" }
+        if let buildingBranch, status.isBusy { return "\(buildingBranch): \(status.label)" }
         return status.label
+    }
+
+    /// "Building now", or how many builds are in line before this one.
+    nonisolated static func queueLabel(_ ahead: Int) -> String {
+        switch ahead {
+        case 0: "Building now"
+        case 1: "1 build ahead"
+        default: "\(ahead) builds ahead"
+        }
     }
 
     // MARK: Control
@@ -191,6 +262,7 @@ final class PipelineRunner: Identifiable {
                 guard let self else { return }
                 await self.check(force: false)
                 await self.deployToNewDevices()
+                await self.checkBranches()
                 let interval = max(10, self.config.pollInterval)
                 self.nextCheck = Date().addingTimeInterval(interval)
                 try? await Task.sleep(for: .seconds(interval))
@@ -217,6 +289,7 @@ final class PipelineRunner: Identifiable {
     /// device that was just registered gets into the profile.
     func rebuild() {
         rebuildQueued = true
+        rebuildsBranches = true
         guard runTask == nil else { return }
         Task { await rebuildIfQueued() }
     }
@@ -339,6 +412,9 @@ final class PipelineRunner: Identifiable {
                                     : "New commit on \(branch): \(head.shortSHA)", startsRun: true)
             }
 
+            // Clients waiting for their branch see this one go first.
+            if sharesBranches { branchQueue = [branch] + branchQueue.filter { $0 != branch } }
+            defer { branchQueue.removeAll { $0 == branch } }
             let task = Task { await self.run(commit: head, config: snapshot, newDevice: newDevice) }
             runTask = task
             await task.value
@@ -362,7 +438,7 @@ final class PipelineRunner: Identifiable {
         var record = RunRecord(commit: commit, baseCommit: config.lastDeployedCommit, logFile: logFile.url)
         for device in config.devices { record.deviceOutcomes[device.id] = .pending }
         runs.insert(record, at: 0)
-        if runs.count > config.keptRuns { runs.removeLast(runs.count - config.keptRuns) }
+        runs = runs.keepingRuns(config.keptRuns)
 
         func update(_ change: (inout RunRecord) -> Void) {
             guard let index = runs.firstIndex(where: { $0.id == record.id }) else { return }
@@ -586,16 +662,29 @@ final class PipelineRunner: Identifiable {
             lastCheck = Date()
             remote = catalog.pipelines.first { $0.id == remoteID }
             guard let shared = remote else { throw BuilderError.notShared }
+            // Asked on every check, which keeps the builder building the branch.
+            if let branch = config.remoteBranch {
+                let result = try await builder.requestBranch(BranchRequest(pipeline: remoteID, branch: branch))
+                switch result.status {
+                case .accepted: break
+                case .unknownBranch: throw BuilderError.unknownBranch(branch)
+                case .unavailable, .failed: throw BuilderError.branchUnavailable(result.message)
+                }
+            }
+            let chosen = chosenBuilds(of: shared)
             func builds(for devices: [Device]) -> [SharedBuild] {
                 let platforms = Set(devices.map(\.platform))
-                return shared.builds.filter { platforms.contains($0.platform) }.sorted { $0.builtAt > $1.builtAt }
+                return chosen.filter { platforms.contains($0.platform) }.sorted { $0.builtAt > $1.builtAt }
             }
             let wanted = builds(for: config.devices)
             lastError = nil
             guard let newest = wanted.first else {
                 // Not an error: the builder has the pipeline and hasn't built it yet. Said once.
                 remoteHead = nil
-                if !saidWaiting { append(.info, "Waiting for \(catalog.builder) to build this pipeline") }
+                if !saidWaiting {
+                    append(.info, "Waiting for \(catalog.builder) to build "
+                           + (config.remoteBranch.map { "“\($0)”" } ?? "this pipeline"))
+                }
                 saidWaiting = true
                 return
             }
@@ -654,7 +743,7 @@ final class PipelineRunner: Identifiable {
                                baseCommit: config.lastDeployedCommit, logFile: logFile.url)
         for device in config.devices { record.deviceOutcomes[device.id] = .pending }
         runs.insert(record, at: 0)
-        if runs.count > config.keptRuns { runs.removeLast(runs.count - config.keptRuns) }
+        runs = runs.keepingRuns(config.keptRuns)
 
         func update(_ change: (inout RunRecord) -> Void) {
             guard let index = runs.firstIndex(where: { $0.id == record.id }) else { return }
@@ -727,6 +816,256 @@ final class PipelineRunner: Identifiable {
         logFile.close()
     }
 
+    // MARK: Branches clients ask for
+
+    /// Builder: whether clients may choose another branch of this pipeline to be built for them.
+    var sharesBranches: Bool {
+        sharesBuilds && !config.isRemote && config.sharesBranches == true
+    }
+
+    /// Builder: a client asks for `branch`. It's built on the next check, and on each one after
+    /// while clients keep asking for it.
+    func requestBranch(_ branch: String) async -> BranchRequestResult {
+        guard sharesBranches else { return .unavailable }
+        guard config.isEnabled else {
+            return BranchRequestResult(status: .unavailable, message: "The pipeline is turned off on the builder.")
+        }
+        // Its own branch is built anyway; a client can choose it as such.
+        if branch == config.branch { return .accepted }
+        if !availableBranches.contains(branch) {
+            // A branch pushed since the last check.
+            _ = try? await listBranches()
+            guard availableBranches.contains(branch) else { return BranchRequestResult(status: .unknownBranch) }
+        }
+        let isNew = branchRequests[branch] == nil
+        branchRequests[branch] = Date()
+        if isNew {
+            append(.info, "A client asked for “\(branch)”")
+            if !branchQueue.contains(branch) { branchQueue.append(branch) }
+            if config.isEnabled { Task { await checkBranches() } }
+        }
+        return .accepted
+    }
+
+    /// Lists the remote's branches for clients and returns their heads.
+    private func listBranches() async throws -> [String: String] {
+        guard let repo = config.repoURL, let own = config.branch else { return [:] }
+        let heads = try await Git.branchHeads(in: repo)
+        // Turned off while git was asked.
+        guard sharesBranches else { return heads }
+        let available = heads.keys.filter { $0 != own }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if available != availableBranches { availableBranches = available }
+        saveBranchList()
+        return heads
+    }
+
+    /// Tells clients which branches they may choose and what's in line to be built.
+    private func saveBranchList() {
+        guard sharesBranches, let own = config.branch else { return }
+        SharedBuilds.listBranches(.init(branch: own, available: availableBranches, queue: branchQueue),
+                                  pipeline: config.id, root: sharedRoot)
+    }
+
+    /// Builder: lists the branches and builds each requested one whose head hasn't been built,
+    /// one at a time. The pipeline's own branch goes first: it's checked again before each one.
+    func checkBranches() async {
+        guard sharesBranches, missingSetup == nil, runTask == nil, !status.isBusy, !checkingBranches else { return }
+        // Turning sharing on starts a check while the poll loop may be in one.
+        checkingBranches = true
+        defer { checkingBranches = false }
+        let heads: [String: String]
+        do {
+            heads = try await listBranches()
+        } catch is CancellationError {
+            return
+        } catch {
+            // The same answer on every poll is logged once.
+            if branchError != error.localizedDescription {
+                append(.error, "Couldn't list the branches: \(error.localizedDescription)")
+            }
+            branchError = error.localizedDescription
+            return
+        }
+        guard sharesBranches else { return }
+        branchError = nil
+        // After a relaunch, the branches built before are kept until they expire like the others.
+        if !restoredBranchRequests {
+            restoredBranchRequests = true
+            for branch in SharedBuilds.builtBranches(pipeline: config.id, root: sharedRoot).keys
+            where branchRequests[branch] == nil {
+                branchRequests[branch] = Date()
+            }
+        }
+        // Deleted, or nobody asked for them in a day.
+        let cutoff = Date().addingTimeInterval(-Self.branchRequestLifetime)
+        branchRequests = branchRequests.filter { heads[$0.key] != nil && $0.value > cutoff }
+        SharedBuilds.removeBranchBuilds(pipeline: config.id, keeping: Set(branchRequests.keys), root: sharedRoot)
+        builtBranches = SharedBuilds.builtBranches(pipeline: config.id, root: sharedRoot)
+        attemptedBranches = attemptedBranches.filter { branchRequests[$0.key] != nil }
+
+        let rebuildsAll = rebuildsBranches
+        rebuildsBranches = false
+        // First come, first built: branches already in line keep their place.
+        let pending = branchRequests.keys.filter { branch in
+            rebuildsAll || (heads[branch] != builtBranches[branch] && heads[branch] != attemptedBranches[branch])
+        }.sorted { first, second in
+            let a = branchQueue.firstIndex(of: first) ?? .max
+            let b = branchQueue.firstIndex(of: second) ?? .max
+            return a != b ? a < b : first < second
+        }
+        branchQueue = pending
+        for branch in pending {
+            // The pipeline's own branch, a rebuild for a client's registered device and new
+            // devices go first.
+            await check(force: false)
+            await rebuildIfQueued()
+            await deployToNewDevices()
+            guard sharesBranches, config.isEnabled, runTask == nil, !status.isBusy,
+                  branchRequests[branch] != nil, let commit = heads[branch] else { return }
+            // Not trimmed here: the log keeps a number of the pipeline's own runs, and its line cap.
+            append(.step, "Building “\(branch)” @ \(commit.shortSHA) for clients", startsRun: true, branch: branch)
+            let snapshot = config
+            branchQueue = [branch] + branchQueue.filter { $0 != branch }
+            let task = Task { await self.runBranch(branch, commit: commit, config: snapshot) }
+            runTask = task
+            await task.value
+            runTask = nil
+            branchQueue.removeAll { $0 == branch }
+            resumeQueuedRebuild()
+        }
+    }
+
+    /// Builds `commit` of a branch a client asked for, for every device platform the pipeline
+    /// shares, and publishes the builds. Nothing is deployed, and the pipeline's own state
+    /// isn't touched.
+    private func runBranch(_ branch: String, commit: String, config: PipelineConfig) async {
+        guard let repo = config.repoURL, let scheme = config.scheme else { return }
+        attemptedBranches[branch] = commit
+        buildingBranch = branch
+        defer {
+            buildingBranch = nil
+            status = self.config.isEnabled ? .idle : .disabled
+        }
+
+        let logFile = LogFile(pipeline: config, commit: commit)
+        var record = RunRecord(commit: commit, logFile: logFile.url)
+        record.branch = branch
+        runs.insert(record, at: 0)
+        runs = runs.keepingRuns(config.keptRuns)
+
+        func update(_ change: (inout RunRecord) -> Void) {
+            guard let index = runs.firstIndex(where: { $0.id == record.id }) else { return }
+            change(&runs[index])
+        }
+
+        let raw = logger(file: logFile, condensed: false)
+        let build = logger(file: logFile, condensed: true)
+        let dirs = Paths.pipeline(config.id).branchBuild
+        let runStart = Date()
+        var timings = RunTimings()
+
+        do {
+            status = .preparing
+            append(.step, "Checking out \(branch) @ \(commit.shortSHA)")
+            try await Git.prepareWorktree(at: dirs.checkout, repo: repo, branch: branch, commit: commit, log: raw)
+            let subject = await Git.subject(of: commit, in: dirs.checkout)
+            update { $0.subject = subject }
+            timings.checkout = Date().timeIntervalSince(runStart)
+            update { $0.timings = timings }
+
+            // Only what clients can install: this build isn't deployed here.
+            var platforms = config.buildPlatforms.filter { !$0.isSimulator }
+            if config.alsoBuilds == nil {
+                append(.step, "Looking up the platforms \(scheme) supports")
+                do {
+                    platforms.formUnion(try await Xcode.supportedPlatforms(
+                        container: config.containerPath, scheme: scheme, in: dirs.checkout))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch where !platforms.isEmpty {
+                    append(.warning, "Couldn't look up the platforms \(scheme) supports: \(error.localizedDescription)")
+                }
+            }
+            guard !platforms.isEmpty else { throw BranchBuildError.noPlatforms }
+
+            var failed: [BuildPlatform] = []
+            var built = false
+            for platform in BuildPlatform.allCases where platforms.contains(platform) {
+                try Task.checkCancellation()
+                status = .building(platform)
+                append(.step, "Building \(scheme) (\(config.configuration)) for \(platform.displayName)")
+                let buildStart = Date()
+                defer {
+                    timings.build += Date().timeIntervalSince(buildStart)
+                    update { $0.timings = timings }
+                }
+                do {
+                    let product = try await Xcode.build(
+                        container: config.containerPath, scheme: scheme, configuration: config.configuration,
+                        platform: platform, in: dirs.checkout, derivedData: dirs.derivedData, log: build)
+                    append(.success, "Built \(product.appURL.lastPathComponent) in \(Date().timeIntervalSince(buildStart).formattedDuration)")
+                    let shared = try await SharedBuilds.publish(
+                        product, platform: platform, commit: commit, subject: subject, branch: branch,
+                        pipeline: self.config, root: sharedRoot)
+                    append(.info, "Sharing the \(platform.displayName) build with clients (\(shared.size.formattedSize))")
+                    built = true
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    append(.error, "Build for \(platform.displayName) failed after \(Date().timeIntervalSince(buildStart).formattedDuration)")
+                    raw("BUILD FAILED: \(error.localizedDescription)")
+                    failed.append(platform)
+                }
+            }
+
+            let took = timings.summary(total: Date().timeIntervalSince(runStart))
+            guard built else { throw BranchBuildError.buildFailed }
+            try SharedBuilds.finishBranch(branch, commit: commit, pipeline: config.id, root: sharedRoot)
+            builtBranches[branch] = commit
+            if failed.isEmpty {
+                update { $0.outcome = .succeeded }
+                append(.success, "Built “\(branch)” @ \(commit.shortSHA) for clients in \(took)")
+            } else {
+                let names = BuildPlatform.allCases.filter(failed.contains).map(\.displayName).joined(separator: ", ")
+                update { $0.outcome = .warning("Couldn't build for \(names)") }
+                append(.warning, "Built “\(branch)” @ \(commit.shortSHA), but not for \(names), in \(took)")
+            }
+        } catch is CancellationError {
+            update { $0.outcome = .failed("Cancelled") }
+            append(.warning, "Cancelled after \(Date().timeIntervalSince(runStart).formattedDuration)")
+        } catch {
+            update { $0.outcome = .failed(error.localizedDescription) }
+            append(.error, "“\(branch)”: \(error.localizedDescription) (after \(Date().timeIntervalSince(runStart).formattedDuration))")
+            Notifier.post(title: "\(config.name) “\(branch)” failed", body: error.localizedDescription)
+        }
+        update { $0.finishedAt = Date() }
+        logFile.close()
+    }
+
+    /// Stops offering branches to clients and deletes their builds and checkout, when the
+    /// pipeline or the builder stops sharing them.
+    private func stopSharingBranches() {
+        if buildingBranch != nil { runTask?.cancel() }
+        availableBranches = []
+        branchQueue = []
+        branchRequests = [:]
+        builtBranches = [:]
+        attemptedBranches = [:]
+        branchError = nil
+        SharedBuilds.removeBranches(pipeline: config.id, root: sharedRoot)
+        let dirs = Paths.pipeline(config.id).branchBuild
+        let repo = config.repoURL
+        Task {
+            // A cancelled build may still be stopping xcodebuild.
+            while runTask != nil { try? await Task.sleep(for: .milliseconds(200)) }
+            guard !sharesBranches else { return }
+            // A cancelled build may have published after the builds were deleted.
+            SharedBuilds.removeBranches(pipeline: config.id, root: sharedRoot)
+            if let repo { await Git.removeWorktree(at: dirs.checkout, repo: repo) }
+            try? FileManager.default.removeItem(at: dirs.root)
+        }
+    }
+
     /// Deploys a device again from a run's build, if that build is still in DerivedData.
     func canRedeploy(_ device: Device, from run: RunRecord) -> Bool {
         guard !status.isBusy, run.deviceOutcomes[device.id]?.canRetry == true,
@@ -772,7 +1111,7 @@ final class PipelineRunner: Identifiable {
         update { $0.outcome = outcome }
         // The newest attempt is now installed on every device, so it counts as deployed.
         let failed = if case .failed = outcome { true } else { false }
-        if !failed, runs.first?.id == run.id, run.commit == config.lastAttemptedCommit {
+        if !failed, lastRun?.id == run.id, run.commit == config.lastAttemptedCommit {
             config.lastDeployedCommit = run.commit
             config.lastDeployedAt = Date()
         }
@@ -860,14 +1199,17 @@ final class PipelineRunner: Identifiable {
         loopTask?.cancel()
         runTask?.cancel()
         let dirs = Paths.pipeline(config.id)
-        if let repo = config.repoURL { await Git.removeWorktree(at: dirs.checkout, repo: repo) }
+        if let repo = config.repoURL {
+            await Git.removeWorktree(at: dirs.checkout, repo: repo)
+            await Git.removeWorktree(at: dirs.branchBuild.checkout, repo: repo)
+        }
         try? FileManager.default.removeItem(at: dirs.root)
     }
 
     // MARK: Logging
 
-    private func append(_ level: LogLine.Level, _ text: String, startsRun: Bool = false) {
-        let line = LogLine(level: level, text: text, startsRun: startsRun ? true : nil)
+    private func append(_ level: LogLine.Level, _ text: String, startsRun: Bool = false, branch: String? = nil) {
+        let line = LogLine(level: level, text: text, startsRun: startsRun ? true : nil, branch: branch)
         log.append(line)
         if log.count > Self.maxLogLines { log = log.keepingLines(Self.maxLogLines) }
         history?.appendLog(line)
@@ -905,6 +1247,18 @@ final class PipelineRunner: Identifiable {
 
 // MARK: - Support
 
+enum BranchBuildError: LocalizedError {
+    case noPlatforms
+    case buildFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .noPlatforms: "There's no device platform to build for."
+        case .buildFailed: "Build failed"
+        }
+    }
+}
+
 enum Paths {
     static let appSupport: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -924,6 +1278,9 @@ enum Paths {
         var derivedData: URL { root.appendingPathComponent("DerivedData", isDirectory: true) }
         /// Builds a client downloaded from its builder, one folder per platform.
         var downloads: URL { root.appendingPathComponent("Downloads", isDirectory: true) }
+        /// A builder's checkout and DerivedData for branches clients ask for, apart from the
+        /// pipeline's own, so that its builds stay incremental.
+        var branchBuild: PipelineDirs { PipelineDirs(root: root.appendingPathComponent("BranchBuild", isDirectory: true)) }
     }
 
     static func pipeline(_ id: UUID) -> PipelineDirs {

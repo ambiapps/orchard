@@ -153,6 +153,12 @@ struct PipelineConfig: Codable, Hashable, Identifiable, Sendable {
     /// The builder's builds (`SharedBuild.id`s) this client last tried to install, so a build
     /// that failed isn't downloaded again on every poll.
     var lastRemoteBuild: String?
+    /// Builder: whether clients may pick another branch of the repository, which is then
+    /// built for them on request. Optional so older saved configs decode.
+    var sharesBranches: Bool?
+    /// Client: the builder's branch to install instead of the one the builder follows; nil for
+    /// that one. Optional so older saved configs decode.
+    var remoteBranch: String?
 
     /// Last commit installed on every device (launching it may have failed, e.g. on a locked phone).
     var lastDeployedCommit: String?
@@ -220,6 +226,9 @@ struct RunRecord: Identifiable, Sendable, Codable {
     /// building a platform again overwrites its app, so a newer run removes it from older ones.
     /// Optional so older saved runs decode.
     var products: [String: BuiltProduct]?
+    /// Set on a builder's build of a branch a client asked for (its name), which is only
+    /// shared, not deployed. Optional so older saved runs decode.
+    var branch: String?
 
     func product(for platform: BuildPlatform) -> BuiltProduct? { products?[platform.rawValue] }
 
@@ -264,6 +273,21 @@ extension DeployOutcome {
 }
 
 extension [RunRecord] {
+    /// Keeps the newest `count` runs of the pipeline's own branch and, apart from them, the
+    /// newest `count` builds of branches clients asked for, so those don't push the others out.
+    func keepingRuns(_ count: Int) -> [RunRecord] {
+        var own = 0
+        var requested = 0
+        return filter { run in
+            if run.branch == nil {
+                own += 1
+                return own <= count
+            }
+            requested += 1
+            return requested <= count
+        }
+    }
+
     /// Drops the apps of every run but `keeping`, because a new build overwrites what DerivedData
     /// holds: not just its own platform's app, but embedded ones too (an iOS build writes its
     /// watch app to the watchOS products folder).
@@ -282,14 +306,18 @@ struct LogLine: Identifiable, Sendable, Codable {
     let text: String
     /// Marks the first line of a build, so the log can keep a number of builds.
     var startsRun: Bool?
+    /// On the first line of a build of a branch a client asked for, its name: `keepingRuns`
+    /// counts only the pipeline's own runs. Optional so older saved lines decode.
+    var branch: String?
 
-    private enum CodingKeys: String, CodingKey { case date, level, text, startsRun }
+    private enum CodingKeys: String, CodingKey { case date, level, text, startsRun, branch }
 }
 
 extension [LogLine] {
-    /// The lines from the start of the last `count` runs on.
+    /// The lines from the start of the last `count` runs of the pipeline's own branch on, with
+    /// the builds of branches clients asked for among them.
     func keepingRuns(_ count: Int) -> [LogLine] {
-        let starts = indices.filter { self[$0].startsRun == true }
+        let starts = indices.filter { self[$0].startsRun == true && self[$0].branch == nil }
         guard starts.count > count else { return self }
         return count == 0 ? [] : Array(self[starts[starts.count - count]...])
     }

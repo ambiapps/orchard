@@ -208,14 +208,144 @@ struct SharingTests {
         #expect(SharedBuilds.catalog(root: root.url).isEmpty)
     }
 
+    // MARK: Branches clients ask for
+
+    @Test func branchBuildsAreSharedOnlyWhileBranchesAreOffered() async throws {
+        let root = try TemporaryDirectory()
+        let pipeline = PipelineConfig(name: "App")
+        let product = try makeApp(in: root)
+        let service = BuildService(name: "Builder", access: approving(), root: root.url, deviceSupport: nil)
+        let own = try await SharedBuilds.publish(product, platform: .iOS, commit: commit, subject: nil,
+                                                 pipeline: pipeline, root: root.url)
+        let head = String(repeating: "c", count: 40)
+        let build = try await SharedBuilds.publish(product, platform: .iOS, commit: head, subject: "Onboarding",
+                                                   branch: "ada/onboarding", pipeline: pipeline, root: root.url)
+        // Not listed until branches are offered and its head is done building.
+        #expect(SharedBuilds.catalog(root: root.url) == [SharedPipeline(id: pipeline.id, name: "App", builds: [own])])
+        SharedBuilds.listBranches(.init(branch: "main", available: ["ada/onboarding", "dark-mode"]),
+                                  pipeline: pipeline.id, root: root.url)
+        #expect(SharedBuilds.catalog(root: root.url).first?.branchBuilds == [])
+        try SharedBuilds.finishBranch("ada/onboarding", commit: head, pipeline: pipeline.id, root: root.url)
+
+        #expect(SharedBuilds.catalog(root: root.url) == [SharedPipeline(
+            id: pipeline.id, name: "App", builds: [own], branch: "main", branches: ["ada/onboarding", "dark-mode"],
+            branchBuilds: [SharedBranch(name: "ada/onboarding", commit: head, builds: [build])], queue: [])])
+        #expect(SharedBuilds.builtBranches(pipeline: pipeline.id, root: root.url) == ["ada/onboarding": head])
+        func path(_ build: SharedBuild) -> String { "/v1/builds/\(pipeline.id.uuidString)/\(build.id.uuidString).zip" }
+        #expect(service.response(to: get(path(build))).status == 200)
+
+        // Pruning the pipeline's own platforms leaves branches alone.
+        SharedBuilds.remove(pipeline: pipeline.id, keeping: [.tvOS], root: root.url)
+        #expect(SharedBuilds.archive(pipeline: pipeline.id, build: build.id, root: root.url) != nil)
+
+        // A branch nobody asks for any more loses its builds, but branches are still offered.
+        SharedBuilds.removeBranchBuilds(pipeline: pipeline.id, keeping: ["dark-mode"], root: root.url)
+        #expect(service.response(to: get(path(build))).status == 404)
+        #expect(SharedBuilds.branchList(pipeline: pipeline.id, root: root.url) != nil)
+
+        try await SharedBuilds.publish(product, platform: .iOS, commit: head, subject: nil,
+                                       branch: "dark-mode", pipeline: pipeline, root: root.url)
+        SharedBuilds.removeAll(root: root.url)
+        #expect(SharedBuilds.catalog(root: root.url).isEmpty)
+        #expect(SharedBuilds.branchList(pipeline: pipeline.id, root: root.url) == nil)
+    }
+
+    /// On a disk that ignores case, two branches that differ only in case keep their own builds.
+    @Test func branchesThatDifferInCaseAreKeptApart() async throws {
+        let root = try TemporaryDirectory()
+        let pipeline = PipelineConfig(name: "App")
+        let product = try makeApp(in: root)
+        let lower = try await SharedBuilds.publish(product, platform: .iOS, commit: commit, subject: nil,
+                                                   branch: "feature", pipeline: pipeline, root: root.url)
+        let upper = try await SharedBuilds.publish(product, platform: .iOS, commit: commit, subject: nil,
+                                                   branch: "Feature", pipeline: pipeline, root: root.url)
+        #expect(SharedBuilds.archive(pipeline: pipeline.id, build: lower.id, root: root.url) != nil)
+        #expect(SharedBuilds.archive(pipeline: pipeline.id, build: upper.id, root: root.url) != nil)
+    }
+
+    /// A client that chose the branch the builder now follows gets the builder's own builds.
+    @Test func aChosenBranchThatTheBuilderFollowsUsesItsBuilds() {
+        let build = SharedBuild(platform: .iOS, commit: commit, bundleIdentifier: "com.example.app")
+        let shared = SharedPipeline(id: UUID(), name: "App", builds: [build], branch: "develop", branches: ["main"],
+                                    branchBuilds: [])
+        var config = PipelineConfig(name: "App", remoteID: shared.id)
+        config.remoteBranch = "develop"
+        #expect(PipelineRunner(config: config).chosenBuilds(of: shared) == [build])
+        config.remoteBranch = "main"
+        #expect(PipelineRunner(config: config).chosenBuilds(of: shared).isEmpty)
+    }
+
+    @Test func aBranchRequestNeedsAnApprovedClientAndABuilderThatOffersBranches() async throws {
+        let root = try TemporaryDirectory()
+        var service = BuildService(name: "Builder", access: approving(), root: root.url, deviceSupport: nil)
+        let body = try JSONEncoder().encode(BranchRequest(pipeline: UUID(), branch: "dark-mode"))
+        func post(token: String = "secret") -> HTTPRequest {
+            var request = get("/v1/branches", token: token, method: "POST")
+            request.body = body
+            return request
+        }
+        func result(_ response: HTTPResponse) throws -> BranchRequestResult {
+            guard case .data(let data) = response.body else { throw BuilderError.badArchive }
+            return try JSONDecoder().decode(BranchRequestResult.self, from: data)
+        }
+        #expect(await service.respond(to: post(token: "stranger")).status == 401)
+        #expect(try result(await service.respond(to: post())) == .unavailable)
+        service.requestBranch = { request, client in
+            request.branch == "dark-mode" && client == "A client" ? .accepted : .unavailable
+        }
+        #expect(try result(await service.respond(to: post())) == .accepted)
+    }
+
+    /// Asking for a branch only works for one the remote has, while the pipeline offers them;
+    /// turning that off deletes what was shared. A branch's failed build doesn't make the
+    /// pipeline red.
+    @Test func aBuilderTakesRequestsForItsBranches() async throws {
+        let root = try TemporaryDirectory()
+        var config = PipelineConfig(name: "App")
+        config.branch = "main"
+        config.sharesBranches = true
+        let runner = PipelineRunner(config: config, sharedRoot: root.url)
+        #expect(await runner.requestBranch("dark-mode") == .unavailable)
+        runner.sharesBuilds = true
+        runner.availableBranches = ["dark-mode"]
+        // A disabled pipeline wouldn't build it.
+        #expect(await runner.requestBranch("dark-mode").status == .unavailable)
+        runner.config.isEnabled = true
+        #expect(await runner.requestBranch("dark-mode") == .accepted)
+        #expect(runner.branchRequests["dark-mode"] != nil)
+        // Clients see it in line.
+        #expect(runner.branchQueue == ["dark-mode"])
+        #expect(SharedBuilds.branchList(pipeline: config.id, root: root.url)?.queue == ["dark-mode"])
+        #expect(await runner.requestBranch("main") == .accepted)
+        #expect(runner.branchRequests["main"] == nil)
+        #expect(await runner.requestBranch("nope").status == .unknownBranch)
+
+        try await SharedBuilds.publish(try makeApp(in: root), platform: .iOS, commit: commit, subject: nil,
+                                       branch: "dark-mode", pipeline: config, root: root.url)
+        try SharedBuilds.finishBranch("dark-mode", commit: commit, pipeline: config.id, root: root.url)
+        var own = RunRecord(commit: commit)
+        own.outcome = .succeeded
+        var failed = RunRecord(commit: commit)
+        failed.branch = "dark-mode"
+        failed.outcome = .failed("Build failed")
+        runner.runs = [failed, own]
+        #expect(runner.lastRun?.id == own.id)
+
+        runner.config.isEnabled = false
+        runner.config.sharesBranches = false
+        #expect(runner.branchRequests.isEmpty)
+        #expect(SharedBuilds.builtBranches(pipeline: config.id, root: root.url).isEmpty)
+    }
+
     // MARK: Server and client
 
     /// A builder serving `root` on a free port, and a client connected to it.
-    private func startServer(root: URL, token: String = "secret",
-                             access: ClientAccess? = nil) async throws -> (BuildServer, BuilderClient) {
-        let server = try BuildServer(
-            service: BuildService(name: "Office Mac", access: access ?? approving(), root: root, deviceSupport: nil),
-            port: 0)
+    private func startServer(root: URL, token: String = "secret", access: ClientAccess? = nil,
+                             requestBranch: (@Sendable (BranchRequest, String) async -> BranchRequestResult)? = nil)
+    async throws -> (BuildServer, BuilderClient) {
+        var service = BuildService(name: "Office Mac", access: access ?? approving(), root: root, deviceSupport: nil)
+        service.requestBranch = requestBranch
+        let server = try BuildServer(service: service, port: 0)
         let port = try await server.start()
         let link = try #require(BuilderLink("http://127.0.0.1:\(port)"))
         return (server, BuilderClient(link: link, identity: ClientIdentity(token: token, name: "Client")))
@@ -323,6 +453,68 @@ struct SharingTests {
         await runner.check(force: false)
         #expect(await installed.products.count == 2)
         #expect(runner.runs.count == 2)
+    }
+
+    /// A client that picks a branch asks the builder for it on every check and installs that
+    /// branch's builds; picking the builder's own branch again installs that one.
+    @Test func remotePipelineInstallsTheBranchItChose() async throws {
+        let builderRoot = try TemporaryDirectory()
+        let clientRoot = try TemporaryDirectory()
+        let shared = PipelineConfig(name: "App")
+        let product = try makeApp(in: builderRoot)
+        try await SharedBuilds.publish(product, platform: .macOS, commit: commit, subject: "Main",
+                                       pipeline: shared, root: builderRoot.url)
+        SharedBuilds.listBranches(.init(branch: "main", available: ["dark-mode"], queue: ["main", "dark-mode"]),
+                                  pipeline: shared.id, root: builderRoot.url)
+        let asked = OSAllocatedUnfairLock(initialState: [String]())
+        let (server, client) = try await startServer(root: builderRoot.url) { request, _ in
+            asked.withLock { $0.append(request.branch) }
+            return request.branch == "dark-mode" ? .accepted : BranchRequestResult(status: .unknownBranch)
+        }
+        defer { server.stop() }
+
+        let installed = Installed()
+        var config = PipelineConfig(name: "App", devices: [.thisMac], remoteID: shared.id)
+        config.remoteBranch = "dark-mode"
+        let runner = PipelineRunner(config: config, sharedRoot: clientRoot.url,
+                                    deployer: { product, _, _ in await installed.add(product) })
+        runner.builder = client
+
+        // Asked for, not built yet.
+        await runner.check(force: false)
+        #expect(asked.withLock { $0 } == ["dark-mode"])
+        #expect(runner.lastError == nil)
+        #expect(runner.isWaitingForBuild)
+        #expect(runner.buildsAhead == 1)
+        #expect(await installed.products.isEmpty)
+
+        let head = String(repeating: "d", count: 40)
+        try await SharedBuilds.publish(product, platform: .macOS, commit: head, subject: "Dark",
+                                       branch: "dark-mode", pipeline: shared, root: builderRoot.url)
+        try SharedBuilds.finishBranch("dark-mode", commit: head, pipeline: shared.id, root: builderRoot.url)
+        await runner.check(force: false)
+        #expect(runner.runs.first?.subject == "Dark")
+        #expect(runner.config.lastDeployedCommit == head)
+        #expect(await installed.products.count == 1)
+
+        runner.config.remoteBranch = nil
+        #expect(runner.buildsAhead == 0)
+        await runner.check(force: false)
+        #expect(runner.config.lastDeployedCommit == commit)
+        #expect(await installed.products.count == 2)
+        #expect(asked.withLock { $0 }.count == 2)
+
+        runner.config.remoteBranch = "gone"
+        await runner.check(force: false)
+        #expect(runner.lastError == BuilderError.unknownBranch("gone").errorDescription)
+    }
+
+    /// A builder that doesn't build other branches (or runs 1.0.21 or earlier) says so.
+    @Test func aBuilderThatDoesNotBuildBranchesSaysSo() async throws {
+        let root = try TemporaryDirectory()
+        let (server, client) = try await startServer(root: root.url)
+        defer { server.stop() }
+        #expect(try await client.requestBranch(BranchRequest(pipeline: UUID(), branch: "x")).status == .unavailable)
     }
 
     /// The builder publishes platforms minutes apart; one platform's new build mustn't

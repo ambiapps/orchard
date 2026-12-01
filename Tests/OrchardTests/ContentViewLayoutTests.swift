@@ -137,6 +137,10 @@ struct ContentViewLayoutTests {
             try builderSnapshot(appearance: appearance, to: directory.appendingPathComponent("builder-\(name).png"))
             try builderSnapshot(appearance: appearance, hosted: true,
                                 to: directory.appendingPathComponent("builder-no-devices-\(name).png"))
+            try builderSnapshot(appearance: appearance, hosted: true, branches: true,
+                                to: directory.appendingPathComponent("builder-branches-\(name).png"))
+            try clientSnapshot(appearance: appearance, deviceSupport: .installed, branch: "dark-mode",
+                               to: directory.appendingPathComponent("client-branch-\(name).png"))
 
             let store = makeTestStore()
             let runner = store.pipelines[0]
@@ -172,8 +176,9 @@ struct ContentViewLayoutTests {
 
     /// A client's pipeline, which installs a builder's builds; without device support, it offers
     /// to install it.
+    /// With `branch`, the pipeline installs that branch instead of the builder's own.
     private func clientSnapshot(appearance: NSAppearance.Name, deviceSupport: AppStore.DeviceSupportState,
-                                to url: URL) throws {
+                                branch: String? = nil, to url: URL) throws {
         let iPhone = Device(id: "iphone", name: "Ada's iPhone", model: "iPhone 17 Pro", kind: .physical,
                             platform: .iOS, osVersion: "26.0")
         let this = DiscoveredDevice(device: Device(id: "this-mac", name: "MacBook Air", model: "This Mac",
@@ -185,7 +190,10 @@ struct ContentViewLayoutTests {
         let build = SharedBuild(platform: .iOS, commit: "5e1f0c2a9b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f",
                                 bundleIdentifier: "com.example.app", builtAt: Date().addingTimeInterval(-900))
         store.sync(with: .success(BuildCatalog(builder: "Office Mac", hasDeviceSupport: true, pipelines: [
-            SharedPipeline(id: UUID(), name: "Flightradar24", builds: [build]),
+            SharedPipeline(id: UUID(), name: "Flightradar24", builds: [build], branch: branch.map { _ in "main" },
+                           branches: branch.map { _ in ["ada/onboarding", "dark-mode", "larger-tap-targets"] },
+                           branchBuilds: branch.map { [SharedBranch(name: $0, commit: build.commit, builds: [build])] },
+                           queue: branch.map { ["ada/onboarding", "larger-tap-targets", $0] }),
             SharedPipeline(id: UUID(), name: "New Design", builds: []),
         ])), from: store.builders[0])
         store.sync(with: .success(BuildCatalog(builder: "Studio", hasDeviceSupport: false, pipelines: [
@@ -193,6 +201,7 @@ struct ContentViewLayoutTests {
         ])), from: store.builders[1])
         store.deviceSupport = deviceSupport
         let runner = store.pipelines[0]
+        runner.config.remoteBranch = branch
         if installed {
             runner.config.devices = [iPhone]
             runner.runs = sampleRuns(device: iPhone.id)
@@ -203,7 +212,7 @@ struct ContentViewLayoutTests {
         try harness.snapshot(to: url)
 
         // The sidebar's rows by themselves, because the sidebar comes out blank in a render.
-        guard installed else { return }
+        guard installed, branch == nil else { return }
         let rows = VStack(alignment: .leading, spacing: 6) {
             ForEach(store.pipelines) { PipelineRow(runner: $0) }
         }
@@ -218,7 +227,9 @@ struct ContentViewLayoutTests {
 
     /// A builder's pipeline, with the platform it also builds for its clients, or with no devices
     /// and no platform chosen (`hosted`), when it builds every platform the scheme supports.
-    private func builderSnapshot(appearance: NSAppearance.Name, hosted: Bool = false, to url: URL) throws {
+    /// With `branches`, clients may choose a branch, and have asked for some.
+    private func builderSnapshot(appearance: NSAppearance.Name, hosted: Bool = false, branches: Bool = false,
+                                 to url: URL) throws {
         let store = makeTestStore()
         store.sharesBuilds = true
         let runner = store.pipelines[0]
@@ -228,6 +239,30 @@ struct ContentViewLayoutTests {
             runner.config.scheme = "App"
         } else {
             runner.config.alsoBuilds = .iOS
+        }
+        if branches {
+            runner.config.sharesBranches = true
+            func sha(_ digit: Character) -> String { String(repeating: digit, count: 40) }
+            let now = Date()
+            runner.branchRequests = ["ada/onboarding": now, "dark-mode": now.addingTimeInterval(-60),
+                                     "larger-tap-targets": now.addingTimeInterval(-120),
+                                     "try-new-map": now.addingTimeInterval(-180)]
+            runner.buildingBranch = "ada/onboarding"
+            runner.builtBranches = ["dark-mode": sha("7"), "larger-tap-targets": sha("5")]
+            runner.attemptedBranches = ["dark-mode": sha("7"), "larger-tap-targets": sha("5"), "try-new-map": sha("1")]
+            var runs = sampleRuns(device: "none")
+            for index in runs.indices { runs[index].deviceOutcomes = [:] }
+            var built = RunRecord(commit: sha("7"), subject: "Use semantic colors on the map",
+                                  startedAt: now.addingTimeInterval(-1500))
+            built.branch = "dark-mode"
+            built.outcome = .succeeded
+            built.finishedAt = built.startedAt.addingTimeInterval(212)
+            var failed = RunRecord(commit: sha("1"), subject: "Map: first pass",
+                                   startedAt: now.addingTimeInterval(-2400))
+            failed.branch = "try-new-map"
+            failed.outcome = .failed("Build failed")
+            failed.finishedAt = failed.startedAt.addingTimeInterval(95)
+            runner.runs = [built, failed] + runs
         }
         let view = ContentView()
             .environment(store)

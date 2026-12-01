@@ -54,6 +54,15 @@ private struct RunRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 OutcomeIcon(outcome: run.outcome)
+                if let branch = run.branch {
+                    Text(branch)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 140)
+                        .padding(.horizontal, 5)
+                        .background(.quaternary, in: .capsule)
+                        .help("A build of “\(branch)” for clients")
+                }
                 Text(run.commit.shortSHA).monospaced()
                 Text(run.subject ?? "")
                     .lineLimit(1)
