@@ -60,12 +60,10 @@ struct PipelineSettingsView: View {
                     LabeledContent("Builder", value: runner.config.builderLabel ?? "None")
                     // Also once the builder stops offering branches, so this Mac can go back.
                     if let shared = runner.remote, shared.branches != nil || runner.config.remoteBranch != nil {
-                        let branches = shared.branches ?? []
-                        Picker("Branch", selection: $runner.config.remoteBranch) {
-                            Text(shared.branch ?? "The builder's").tag(String?.none)
-                            ForEach(branchOptions(branches), id: \.self) { Text($0).tag(String?.some($0)) }
-                        }
-                        .help("Which branch the builder builds for this Mac")
+                        BranchPicker(title: "Branch", selection: $runner.config.remoteBranch,
+                                     branches: branchOptions(shared.branches ?? []),
+                                     noneLabel: shared.branch ?? "The builder's")
+                            .help("Which branch the builder builds for this Mac")
                     }
                     if let ahead = runner.buildsAhead {
                         LabeledContent("Queue", value: PipelineRunner.queueLabel(ahead))
@@ -162,14 +160,9 @@ struct PipelineSettingsView: View {
                 if let repoError {
                     Text(repoError).foregroundStyle(.red).font(.callout)
                 }
-                Picker("Branch", selection: $runner.config.branch) {
-                    if runner.config.branch == nil { Text("Choose…").tag(String?.none) }
-                    ForEach(options(branches, keeping: runner.config.branch), id: \.self) {
-                        Text($0).tag(String?.some($0))
-                    }
-                }
-                .disabled(runner.config.repoPath == nil)
-                .overlay(alignment: .trailing) { if loadingBranches { ProgressView().controlSize(.small).padding(.trailing, 28) } }
+                BranchPicker(title: "Branch", selection: $runner.config.branch,
+                             branches: options(branches, keeping: runner.config.branch), isLoading: loadingBranches)
+                    .disabled(runner.config.repoPath == nil)
             }
 
             Section("Build") {
