@@ -26,6 +26,9 @@ struct SharedPipeline: Codable, Hashable, Sendable, Identifiable {
     var branches: [String]?
     /// Builds of branches clients asked for.
     var branchBuilds: [SharedBranch]?
+    /// The branches the builder will build, in order, its own among them; the first one is
+    /// being built. Nil when it doesn't offer branches.
+    var queue: [String]?
 }
 
 /// A branch a client asked the builder for, with the builds of its newest head that built.
@@ -221,6 +224,8 @@ enum SharedBuilds {
         /// The branch the pipeline follows.
         var branch: String
         var available: [String]
+        /// What the builder will build, in order; the first one is being built.
+        var queue: [String]?
     }
 
     /// `Pipelines/<id>/Branches/`: `branches.list` (a `BranchList`) and one folder per branch a
@@ -369,6 +374,7 @@ enum SharedBuilds {
                 pipeline.branch = list.branch
                 pipeline.branches = list.available
                 pipeline.branchBuilds = branchBuilds(pipeline: id, root: root)
+                pipeline.queue = list.queue ?? []
             }
             return pipeline
         }

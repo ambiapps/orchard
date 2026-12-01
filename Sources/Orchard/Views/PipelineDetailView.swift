@@ -67,6 +67,10 @@ struct PipelineSettingsView: View {
                         }
                         .help("Which branch the builder builds for this Mac")
                     }
+                    if let ahead = runner.buildsAhead {
+                        LabeledContent("Queue", value: PipelineRunner.queueLabel(ahead))
+                            .help("Builds the builder does before the next one of this branch")
+                    }
                     if let build = runner.remoteBuilds.first {
                         LabeledContent("Latest build") {
                             HStack(spacing: 4) {

@@ -62,7 +62,7 @@ Things to know:
 - Development builds need Developer Mode on the phone.
 - Only Macs approved on the builder can download builds; each has its own token. Traffic is plain HTTP, though, so use it on a network you trust or over a VPN. Links from Orchard 1.0.15 and earlier still work, but each client has to be approved once.
 - The builder keeps one build per pipeline and platform, the latest.
-- **Other branches.** Turn on **Clients can choose a branch** in a builder pipeline, and a client's pipeline gets a **Branch** picker listing the repository's branches. The builder builds the chosen branch after its own, and again on each new commit, and the client installs it like any other build; choosing the builder's branch again goes back to it. A branch no client has asked for in a day is no longer built and its builds are deleted. Each install replaces the app on the device, since every branch has the same bundle identifier.
+- **Other branches.** Turn on **Clients can choose a branch** in a builder pipeline, and a client's pipeline gets a **Branch** picker listing the repository's branches. The builder builds the chosen branch after its own, and again on each new commit, and the client installs it like any other build; choosing the builder's branch again goes back to it. Branches are built one at a time, first come, first served, and the client shows how many builds are ahead of its own under **Queue**. A branch no client has asked for in a day is no longer built and its builds are deleted. Each install replaces the app on the device, since every branch has the same bundle identifier.
 
 ## How it works
 

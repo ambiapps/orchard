@@ -192,7 +192,8 @@ struct ContentViewLayoutTests {
         store.sync(with: .success(BuildCatalog(builder: "Office Mac", hasDeviceSupport: true, pipelines: [
             SharedPipeline(id: UUID(), name: "Flightradar24", builds: [build], branch: branch.map { _ in "main" },
                            branches: branch.map { _ in ["ada/onboarding", "dark-mode", "larger-tap-targets"] },
-                           branchBuilds: branch.map { [SharedBranch(name: $0, commit: build.commit, builds: [build])] }),
+                           branchBuilds: branch.map { [SharedBranch(name: $0, commit: build.commit, builds: [build])] },
+                           queue: branch.map { ["ada/onboarding", "larger-tap-targets", $0] }),
             SharedPipeline(id: UUID(), name: "New Design", builds: []),
         ])), from: store.builders[0])
         store.sync(with: .success(BuildCatalog(builder: "Studio", hasDeviceSupport: false, pipelines: [

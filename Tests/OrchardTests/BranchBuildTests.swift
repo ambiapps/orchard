@@ -29,6 +29,12 @@ struct BranchBuildTests {
         #expect(lines.keepingRuns(2).count == 5)
     }
 
+    @Test func queueLabels() {
+        #expect(PipelineRunner.queueLabel(0) == "Building now")
+        #expect(PipelineRunner.queueLabel(1) == "1 build ahead")
+        #expect(PipelineRunner.queueLabel(3) == "3 builds ahead")
+    }
+
     @Test func dataSavedBeforeBranchesDecodes() throws {
         let config = try JSONDecoder().decode(PipelineConfig.self, from: Data(
             #"{"id":"8D4D0A0E-6B1E-4C3A-9B57-1A2B3C4D5E6F","name":"App","configuration":"Debug","pollInterval":60,"isEnabled":true,"devices":[]}"#.utf8))

@@ -115,6 +115,11 @@ final class PipelineRunner: Identifiable {
     /// for in `branchRequestLifetime` stops being built and its builds are deleted.
     var branchRequests: [String: Date] = [:]
     static let branchRequestLifetime: TimeInterval = 24 * 3600
+    /// Builder: the branches it will build, in order, its own among them; the first one is being
+    /// built. Clients show their place in it.
+    var branchQueue: [String] = [] {
+        didSet { if branchQueue != oldValue { saveBranchList() } }
+    }
     /// Builder: the head commit last built of each requested branch, by name.
     var builtBranches: [String: String] = [:]
     /// Builder: the head commit last tried of each requested branch, so one that fails to
@@ -200,6 +205,13 @@ final class PipelineRunner: Identifiable {
         return shared.branchBuilds?.first { $0.name == branch }?.builds ?? []
     }
 
+    /// Client: how many builds the builder does before the next one of the chosen branch: 0
+    /// while it's being built, nil when it isn't in line.
+    var buildsAhead: Int? {
+        guard let remote, let branch = config.remoteBranch ?? remote.branch else { return nil }
+        return remote.queue?.firstIndex(of: branch)
+    }
+
     /// The builder's builds for this pipeline's devices, newest first; of any platform while
     /// no device is chosen.
     var remoteBuilds: [SharedBuild] {
@@ -219,9 +231,21 @@ final class PipelineRunner: Identifiable {
         if case .downloading = status, let downloadProgress {
             return "\(status.label) \(Int(downloadProgress * 100))%"
         }
+        if isWaitingForBuild, !status.isBusy, config.isEnabled, let ahead = buildsAhead {
+            return Self.queueLabel(ahead)
+        }
         if isWaitingForBuild, !status.isBusy { return config.isEnabled ? "Waiting for a build" : "No build yet" }
         if let buildingBranch, status.isBusy { return "\(buildingBranch): \(status.label)" }
         return status.label
+    }
+
+    /// "Building now", or how many builds are in line before this one.
+    nonisolated static func queueLabel(_ ahead: Int) -> String {
+        switch ahead {
+        case 0: "Building now"
+        case 1: "1 build ahead"
+        default: "\(ahead) builds ahead"
+        }
     }
 
     // MARK: Control
@@ -388,6 +412,9 @@ final class PipelineRunner: Identifiable {
                                     : "New commit on \(branch): \(head.shortSHA)", startsRun: true)
             }
 
+            // Clients waiting for their branch see this one go first.
+            if sharesBranches { branchQueue = [branch] + branchQueue.filter { $0 != branch } }
+            defer { branchQueue.removeAll { $0 == branch } }
             let task = Task { await self.run(commit: head, config: snapshot, newDevice: newDevice) }
             runTask = task
             await task.value
@@ -814,6 +841,7 @@ final class PipelineRunner: Identifiable {
         branchRequests[branch] = Date()
         if isNew {
             append(.info, "A client asked for “\(branch)”")
+            if !branchQueue.contains(branch) { branchQueue.append(branch) }
             if config.isEnabled { Task { await checkBranches() } }
         }
         return .accepted
@@ -827,8 +855,15 @@ final class PipelineRunner: Identifiable {
         guard sharesBranches else { return heads }
         let available = heads.keys.filter { $0 != own }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         if available != availableBranches { availableBranches = available }
-        SharedBuilds.listBranches(.init(branch: own, available: available), pipeline: config.id, root: sharedRoot)
+        saveBranchList()
         return heads
+    }
+
+    /// Tells clients which branches they may choose and what's in line to be built.
+    private func saveBranchList() {
+        guard sharesBranches, let own = config.branch else { return }
+        SharedBuilds.listBranches(.init(branch: own, available: availableBranches, queue: branchQueue),
+                                  pipeline: config.id, root: sharedRoot)
     }
 
     /// Builder: lists the branches and builds each requested one whose head hasn't been built,
@@ -870,9 +905,15 @@ final class PipelineRunner: Identifiable {
 
         let rebuildsAll = rebuildsBranches
         rebuildsBranches = false
-        let pending = branchRequests.sorted { $0.value > $1.value }.map(\.key).filter { branch in
+        // First come, first built: branches already in line keep their place.
+        let pending = branchRequests.keys.filter { branch in
             rebuildsAll || (heads[branch] != builtBranches[branch] && heads[branch] != attemptedBranches[branch])
+        }.sorted { first, second in
+            let a = branchQueue.firstIndex(of: first) ?? .max
+            let b = branchQueue.firstIndex(of: second) ?? .max
+            return a != b ? a < b : first < second
         }
+        branchQueue = pending
         for branch in pending {
             // The pipeline's own branch, a rebuild for a client's registered device and new
             // devices go first.
@@ -884,10 +925,12 @@ final class PipelineRunner: Identifiable {
             // Not trimmed here: the log keeps a number of the pipeline's own runs, and its line cap.
             append(.step, "Building “\(branch)” @ \(commit.shortSHA) for clients", startsRun: true, branch: branch)
             let snapshot = config
+            branchQueue = [branch] + branchQueue.filter { $0 != branch }
             let task = Task { await self.runBranch(branch, commit: commit, config: snapshot) }
             runTask = task
             await task.value
             runTask = nil
+            branchQueue.removeAll { $0 == branch }
             resumeQueuedRebuild()
         }
     }
@@ -1004,6 +1047,7 @@ final class PipelineRunner: Identifiable {
     private func stopSharingBranches() {
         if buildingBranch != nil { runTask?.cancel() }
         availableBranches = []
+        branchQueue = []
         branchRequests = [:]
         builtBranches = [:]
         attemptedBranches = [:]

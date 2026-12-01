@@ -229,7 +229,7 @@ struct SharingTests {
 
         #expect(SharedBuilds.catalog(root: root.url) == [SharedPipeline(
             id: pipeline.id, name: "App", builds: [own], branch: "main", branches: ["ada/onboarding", "dark-mode"],
-            branchBuilds: [SharedBranch(name: "ada/onboarding", commit: head, builds: [build])])])
+            branchBuilds: [SharedBranch(name: "ada/onboarding", commit: head, builds: [build])], queue: [])])
         #expect(SharedBuilds.builtBranches(pipeline: pipeline.id, root: root.url) == ["ada/onboarding": head])
         func path(_ build: SharedBuild) -> String { "/v1/builds/\(pipeline.id.uuidString)/\(build.id.uuidString).zip" }
         #expect(service.response(to: get(path(build))).status == 200)
@@ -313,6 +313,9 @@ struct SharingTests {
         runner.config.isEnabled = true
         #expect(await runner.requestBranch("dark-mode") == .accepted)
         #expect(runner.branchRequests["dark-mode"] != nil)
+        // Clients see it in line.
+        #expect(runner.branchQueue == ["dark-mode"])
+        #expect(SharedBuilds.branchList(pipeline: config.id, root: root.url)?.queue == ["dark-mode"])
         #expect(await runner.requestBranch("main") == .accepted)
         #expect(runner.branchRequests["main"] == nil)
         #expect(await runner.requestBranch("nope").status == .unknownBranch)
@@ -461,8 +464,8 @@ struct SharingTests {
         let product = try makeApp(in: builderRoot)
         try await SharedBuilds.publish(product, platform: .macOS, commit: commit, subject: "Main",
                                        pipeline: shared, root: builderRoot.url)
-        SharedBuilds.listBranches(.init(branch: "main", available: ["dark-mode"]), pipeline: shared.id,
-                                  root: builderRoot.url)
+        SharedBuilds.listBranches(.init(branch: "main", available: ["dark-mode"], queue: ["main", "dark-mode"]),
+                                  pipeline: shared.id, root: builderRoot.url)
         let asked = OSAllocatedUnfairLock(initialState: [String]())
         let (server, client) = try await startServer(root: builderRoot.url) { request, _ in
             asked.withLock { $0.append(request.branch) }
@@ -482,6 +485,7 @@ struct SharingTests {
         #expect(asked.withLock { $0 } == ["dark-mode"])
         #expect(runner.lastError == nil)
         #expect(runner.isWaitingForBuild)
+        #expect(runner.buildsAhead == 1)
         #expect(await installed.products.isEmpty)
 
         let head = String(repeating: "d", count: 40)
@@ -494,6 +498,7 @@ struct SharingTests {
         #expect(await installed.products.count == 1)
 
         runner.config.remoteBranch = nil
+        #expect(runner.buildsAhead == 0)
         await runner.check(force: false)
         #expect(runner.config.lastDeployedCommit == commit)
         #expect(await installed.products.count == 2)
