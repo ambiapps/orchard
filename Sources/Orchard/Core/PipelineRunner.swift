@@ -125,6 +125,9 @@ final class PipelineRunner: Identifiable {
     /// Builder: the head commit last tried of each requested branch, so one that fails to
     /// build isn't built again until it gets a new commit.
     var attemptedBranches: [String: String] = [:]
+    /// Builder: the head of each requested branch that failed to build (not one that was
+    /// cancelled), for clients.
+    var failedBranches: [String: String] = [:]
     /// Builder: the requested branch being built now.
     var buildingBranch: String?
     /// Builder: why the branches couldn't be listed.
@@ -212,6 +215,30 @@ final class PipelineRunner: Identifiable {
         return remote.queue?.firstIndex(of: branch)
     }
 
+    /// Client: the head of the chosen branch that the builder failed to build, unless it's
+    /// in line to be built again.
+    var failedBranchCommit: String? {
+        guard let remote, let branch = config.remoteBranch, branch != remote.branch,
+              buildsAhead == nil else { return nil }
+        if let commit = remote.failedBranches?[branch] { return commit }
+        // Its head built for other platforms, but not for these devices'.
+        if let built = remote.branchBuilds?.first(where: { $0.name == branch }),
+           !remoteBuilds.contains(where: { $0.commit == built.commit }) {
+            return built.commit
+        }
+        return nil
+    }
+
+    /// Client: what the builder is doing about the chosen branch, for the Source section: its
+    /// place in the queue, a failed build, or nothing yet. Nil for the builder's own branch.
+    var branchStatus: String? {
+        guard let remote, let branch = config.remoteBranch, branch != remote.branch else { return nil }
+        if let ahead = buildsAhead { return Self.queueLabel(ahead) }
+        if let commit = failedBranchCommit { return "Build of \(commit.shortSHA) failed on the builder" }
+        if remoteBuilds.isEmpty { return remote.queue == nil ? "Not offered by the builder" : "Asked the builder" }
+        return nil
+    }
+
     /// The builder's builds for this pipeline's devices, newest first; of any platform while
     /// no device is chosen.
     var remoteBuilds: [SharedBuild] {
@@ -234,6 +261,7 @@ final class PipelineRunner: Identifiable {
         if isWaitingForBuild, !status.isBusy, config.isEnabled, let ahead = buildsAhead {
             return Self.queueLabel(ahead)
         }
+        if isWaitingForBuild, !status.isBusy, failedBranchCommit != nil { return "Build failed" }
         if isWaitingForBuild, !status.isBusy { return config.isEnabled ? "Waiting for a build" : "No build yet" }
         if let buildingBranch, status.isBusy { return "\(buildingBranch): \(status.label)" }
         return status.label
@@ -658,11 +686,8 @@ final class PipelineRunner: Identifiable {
         defer { status = config.isEnabled ? .idle : .disabled }
         do {
             guard let builder else { throw BuilderError.notConnected }
-            let catalog = try await builder.catalog()
-            lastCheck = Date()
-            remote = catalog.pipelines.first { $0.id == remoteID }
-            guard let shared = remote else { throw BuilderError.notShared }
-            // Asked on every check, which keeps the builder building the branch.
+            // Asked on every check, which keeps the builder building the branch. Before the
+            // catalog, so a branch just chosen is already in its queue.
             if let branch = config.remoteBranch {
                 let result = try await builder.requestBranch(BranchRequest(pipeline: remoteID, branch: branch))
                 switch result.status {
@@ -671,6 +696,10 @@ final class PipelineRunner: Identifiable {
                 case .unavailable, .failed: throw BuilderError.branchUnavailable(result.message)
                 }
             }
+            let catalog = try await builder.catalog()
+            lastCheck = Date()
+            remote = catalog.pipelines.first { $0.id == remoteID }
+            guard let shared = remote else { throw BuilderError.notShared }
             let chosen = chosenBuilds(of: shared)
             func builds(for devices: [Device]) -> [SharedBuild] {
                 let platforms = Set(devices.map(\.platform))
@@ -862,7 +891,10 @@ final class PipelineRunner: Identifiable {
     /// Tells clients which branches they may choose and what's in line to be built.
     private func saveBranchList() {
         guard sharesBranches, let own = config.branch else { return }
-        SharedBuilds.listBranches(.init(branch: own, available: availableBranches, queue: branchQueue),
+        // Not while it's in line to be tried again.
+        let failed = failedBranches.filter { !branchQueue.contains($0.key) }
+        SharedBuilds.listBranches(.init(branch: own, available: availableBranches, queue: branchQueue,
+                                        failed: failed),
                                   pipeline: config.id, root: sharedRoot)
     }
 
@@ -902,6 +934,7 @@ final class PipelineRunner: Identifiable {
         SharedBuilds.removeBranchBuilds(pipeline: config.id, keeping: Set(branchRequests.keys), root: sharedRoot)
         builtBranches = SharedBuilds.builtBranches(pipeline: config.id, root: sharedRoot)
         attemptedBranches = attemptedBranches.filter { branchRequests[$0.key] != nil }
+        failedBranches = failedBranches.filter { branchRequests[$0.key] != nil }
 
         let rebuildsAll = rebuildsBranches
         rebuildsBranches = false
@@ -1022,6 +1055,7 @@ final class PipelineRunner: Identifiable {
             guard built else { throw BranchBuildError.buildFailed }
             try SharedBuilds.finishBranch(branch, commit: commit, pipeline: config.id, root: sharedRoot)
             builtBranches[branch] = commit
+            failedBranches[branch] = nil
             if failed.isEmpty {
                 update { $0.outcome = .succeeded }
                 append(.success, "Built “\(branch)” @ \(commit.shortSHA) for clients in \(took)")
@@ -1035,6 +1069,7 @@ final class PipelineRunner: Identifiable {
             append(.warning, "Cancelled after \(Date().timeIntervalSince(runStart).formattedDuration)")
         } catch {
             update { $0.outcome = .failed(error.localizedDescription) }
+            failedBranches[branch] = commit
             append(.error, "“\(branch)”: \(error.localizedDescription) (after \(Date().timeIntervalSince(runStart).formattedDuration))")
             Notifier.post(title: "\(config.name) “\(branch)” failed", body: error.localizedDescription)
         }
@@ -1051,6 +1086,7 @@ final class PipelineRunner: Identifiable {
         branchRequests = [:]
         builtBranches = [:]
         attemptedBranches = [:]
+        failedBranches = [:]
         branchError = nil
         SharedBuilds.removeBranches(pipeline: config.id, root: sharedRoot)
         let dirs = Paths.pipeline(config.id).branchBuild

@@ -68,6 +68,16 @@ struct PipelineSettingsView: View {
                     if let ahead = runner.buildsAhead {
                         LabeledContent("Queue", value: PipelineRunner.queueLabel(ahead))
                             .help("Builds the builder does before the next one of this branch")
+                    } else if let status = runner.branchStatus {
+                        LabeledContent("Status") {
+                            if runner.failedBranchCommit != nil {
+                                Label(status, systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.red)
+                            } else {
+                                Text(status)
+                            }
+                        }
+                        .help("What the builder is doing about this branch")
                     }
                     if let build = runner.remoteBuilds.first {
                         LabeledContent("Latest build") {

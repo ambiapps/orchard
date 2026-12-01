@@ -141,6 +141,8 @@ struct ContentViewLayoutTests {
                                 to: directory.appendingPathComponent("builder-branches-\(name).png"))
             try clientSnapshot(appearance: appearance, deviceSupport: .installed, branch: "dark-mode",
                                to: directory.appendingPathComponent("client-branch-\(name).png"))
+            try clientSnapshot(appearance: appearance, deviceSupport: .installed, branch: "dark-mode", branchFailed: true,
+                               to: directory.appendingPathComponent("client-branch-failed-\(name).png"))
 
             let store = makeTestStore()
             let runner = store.pipelines[0]
@@ -178,7 +180,7 @@ struct ContentViewLayoutTests {
     /// to install it.
     /// With `branch`, the pipeline installs that branch instead of the builder's own.
     private func clientSnapshot(appearance: NSAppearance.Name, deviceSupport: AppStore.DeviceSupportState,
-                                branch: String? = nil, to url: URL) throws {
+                                branch: String? = nil, branchFailed: Bool = false, to url: URL) throws {
         let iPhone = Device(id: "iphone", name: "Ada's iPhone", model: "iPhone 17 Pro", kind: .physical,
                             platform: .iOS, osVersion: "26.0")
         let this = DiscoveredDevice(device: Device(id: "this-mac", name: "MacBook Air", model: "This Mac",
@@ -193,7 +195,8 @@ struct ContentViewLayoutTests {
             SharedPipeline(id: UUID(), name: "Flightradar24", builds: [build], branch: branch.map { _ in "main" },
                            branches: branch.map { _ in ["ada/onboarding", "dark-mode", "larger-tap-targets"] },
                            branchBuilds: branch.map { [SharedBranch(name: $0, commit: build.commit, builds: [build])] },
-                           queue: branch.map { ["ada/onboarding", "larger-tap-targets", $0] }),
+                           queue: branch.map { branchFailed ? ["ada/onboarding"] : ["ada/onboarding", "larger-tap-targets", $0] },
+                           failedBranches: branch.flatMap { branchFailed ? [$0: String(repeating: "e", count: 40)] : nil }),
             SharedPipeline(id: UUID(), name: "New Design", builds: []),
         ])), from: store.builders[0])
         store.sync(with: .success(BuildCatalog(builder: "Studio", hasDeviceSupport: false, pipelines: [
