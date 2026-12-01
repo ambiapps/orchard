@@ -494,6 +494,18 @@ struct SharingTests {
         #expect(runner.failedBranchCommit == head)
         #expect(runner.branchStatus == "Build of \(head.shortSHA) failed on the builder")
         #expect(runner.lastError == nil)
+
+        // The head built, but only for another platform.
+        try await SharedBuilds.publish(product, platform: .iOS, commit: head, subject: "Dark",
+                                       branch: "dark-mode", pipeline: shared, root: root)
+        try SharedBuilds.finishBranch("dark-mode", commit: head, pipeline: shared.id, root: root)
+        SharedBuilds.listBranches(.init(branch: "main", available: ["dark-mode"], queue: []),
+                                  pipeline: shared.id, root: root)
+        fails.withLock { $0 = false }
+        runner.remote = SharedBuilds.catalog(root: root).first
+        runner.remote?.queue = []
+        #expect(runner.failedBranchCommit == head)
+        #expect(runner.statusLabel == "Build failed")
     }
 
     /// A client that picks a branch asks the builder for it on every check and installs that
