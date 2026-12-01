@@ -229,7 +229,7 @@ struct SharingTests {
 
         #expect(SharedBuilds.catalog(root: root.url) == [SharedPipeline(
             id: pipeline.id, name: "App", builds: [own], branch: "main", branches: ["ada/onboarding", "dark-mode"],
-            branchBuilds: [SharedBranch(name: "ada/onboarding", commit: head, builds: [build])], queue: [])])
+            branchBuilds: [SharedBranch(name: "ada/onboarding", commit: head, builds: [build])], queue: [], failedBranches: [:])])
         #expect(SharedBuilds.builtBranches(pipeline: pipeline.id, root: root.url) == ["ada/onboarding": head])
         func path(_ build: SharedBuild) -> String { "/v1/builds/\(pipeline.id.uuidString)/\(build.id.uuidString).zip" }
         #expect(service.response(to: get(path(build))).status == 200)
@@ -453,6 +453,59 @@ struct SharingTests {
         await runner.check(force: false)
         #expect(await installed.products.count == 2)
         #expect(runner.runs.count == 2)
+    }
+
+    /// A branch just chosen shows its place in the queue after the first check, and a build
+    /// the builder failed shows as such instead of nothing.
+    @Test func remotePipelineShowsWhatTheBuilderDoesWithItsBranch() async throws {
+        let builderRoot = try TemporaryDirectory()
+        let clientRoot = try TemporaryDirectory()
+        let shared = PipelineConfig(name: "App")
+        let product = try makeApp(in: builderRoot)
+        try await SharedBuilds.publish(product, platform: .macOS, commit: commit, subject: "Main",
+                                       pipeline: shared, root: builderRoot.url)
+        SharedBuilds.listBranches(.init(branch: "main", available: ["dark-mode"], queue: ["main"]),
+                                  pipeline: shared.id, root: builderRoot.url)
+        let head = String(repeating: "d", count: 40)
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        let root = builderRoot.url
+        let (server, client) = try await startServer(root: builderRoot.url) { request, _ in
+            // As the builder does: the branch goes in line when asked for, and out when it failed.
+            let list: SharedBuilds.BranchList = fails.withLock { $0 }
+                ? .init(branch: "main", available: ["dark-mode"], queue: [], failed: ["dark-mode": head])
+                : .init(branch: "main", available: ["dark-mode"], queue: ["main", "dark-mode"])
+            SharedBuilds.listBranches(list, pipeline: shared.id, root: root)
+            return .accepted
+        }
+        defer { server.stop() }
+
+        var config = PipelineConfig(name: "App", devices: [.thisMac], remoteID: shared.id)
+        config.remoteBranch = "dark-mode"
+        let runner = PipelineRunner(config: config, sharedRoot: clientRoot.url, deployer: { _, _, _ in })
+        runner.builder = client
+
+        await runner.check(force: false)
+        #expect(runner.buildsAhead == 1)
+        #expect(runner.branchStatus == "1 build ahead")
+
+        fails.withLock { $0 = true }
+        await runner.check(force: false)
+        #expect(runner.buildsAhead == nil)
+        #expect(runner.failedBranchCommit == head)
+        #expect(runner.branchStatus == "Build of \(head.shortSHA) failed on the builder")
+        #expect(runner.lastError == nil)
+
+        // The head built, but only for another platform.
+        try await SharedBuilds.publish(product, platform: .iOS, commit: head, subject: "Dark",
+                                       branch: "dark-mode", pipeline: shared, root: root)
+        try SharedBuilds.finishBranch("dark-mode", commit: head, pipeline: shared.id, root: root)
+        SharedBuilds.listBranches(.init(branch: "main", available: ["dark-mode"], queue: []),
+                                  pipeline: shared.id, root: root)
+        fails.withLock { $0 = false }
+        runner.remote = SharedBuilds.catalog(root: root).first
+        runner.remote?.queue = []
+        #expect(runner.failedBranchCommit == head)
+        #expect(runner.statusLabel == "Build failed")
     }
 
     /// A client that picks a branch asks the builder for it on every check and installs that
