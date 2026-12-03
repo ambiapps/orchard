@@ -76,14 +76,17 @@ struct AppStoreConnectKeyStore: Sendable {
 enum AppStoreConnectError: LocalizedError, Equatable {
     case badKey
     case notAccepted
-    case notAllowed
+    /// A 403. Apple's own reason rides along: a key without the Admin role is the usual cause, but
+    /// an agreement the Account Holder hasn't accepted gives the same status.
+    case notAllowed(String?)
     case status(Int, String?)
 
     var errorDescription: String? {
         switch self {
         case .badKey: "That file isn't an App Store Connect API key (.p8)."
         case .notAccepted: "App Store Connect didn't accept the key. Check the issuer ID and key ID."
-        case .notAllowed: "The key isn't allowed to register devices. Give it the Admin role in App Store Connect."
+        case .notAllowed(nil): "The key isn't allowed to register devices. Give it the Admin role in App Store Connect."
+        case .notAllowed(let detail?): "App Store Connect refused the key: \(detail)"
         case .status(let code, let detail): detail ?? "App Store Connect answered with HTTP \(code)."
         }
     }
@@ -180,13 +183,13 @@ struct AppStoreConnect: Sendable {
             request.httpBody = try JSONEncoder().encode(body)
         }
         let (data, status) = try await send(request)
+        if (200..<300).contains(status) { return data }
+        let item = (try? JSONDecoder().decode(Errors.self, from: data))?.errors.first
+        let detail = item?.detail ?? item?.title
         switch status {
-        case 200..<300: return data
         case 401: throw AppStoreConnectError.notAccepted
-        case 403: throw AppStoreConnectError.notAllowed
-        default:
-            let item = (try? JSONDecoder().decode(Errors.self, from: data))?.errors.first
-            throw AppStoreConnectError.status(status, item?.detail ?? item?.title)
+        case 403: throw AppStoreConnectError.notAllowed(detail)
+        default: throw AppStoreConnectError.status(status, detail)
         }
     }
 }

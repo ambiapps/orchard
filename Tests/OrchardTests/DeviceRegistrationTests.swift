@@ -130,13 +130,29 @@ struct DeviceRegistrationTests {
 
     @Test func explainsAKeyThatCannotRegister() async {
         let forbidden: AppStoreConnect.Send = { _ in (Data(), 403) }
-        await #expect(throws: AppStoreConnectError.notAllowed) {
+        await #expect(throws: AppStoreConnectError.notAllowed(nil)) {
             try await AppStoreConnect(key: key, send: forbidden).register(udid: "U", name: "N", platform: .iOS)
         }
         let rejected: AppStoreConnect.Send = { _ in (Data(), 401) }
         await #expect(throws: AppStoreConnectError.notAccepted) {
             try await AppStoreConnect(key: key, send: rejected).verify()
         }
+    }
+
+    /// A 403 isn't always the key's role: Apple's reason is kept, so the builder's log and the
+    /// client's alert say what App Store Connect actually refused.
+    @Test func keepsApplesReasonForARefusal() async {
+        let body = Data(#"""
+            {"errors":[{"status":"403","code":"FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED",
+            "title":"A required agreement is missing or has expired.",
+            "detail":"This request requires an in-effect agreement that has not been signed or has expired."}]}
+            """#.utf8)
+        let forbidden: AppStoreConnect.Send = { _ in (body, 403) }
+        let detail = "This request requires an in-effect agreement that has not been signed or has expired."
+        await #expect(throws: AppStoreConnectError.notAllowed(detail)) {
+            try await AppStoreConnect(key: key, send: forbidden).register(udid: "U", name: "N", platform: .iOS)
+        }
+        #expect(AppStoreConnectError.notAllowed(detail).errorDescription == "App Store Connect refused the key: \(detail)")
     }
 
     @Test func keyIsSavedForTheOwnerOnly() throws {
