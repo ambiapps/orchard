@@ -404,15 +404,19 @@ private struct DevicesSection: View {
         .alert(alert?.title ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } }),
                presenting: alert) { alert in
             if let udid = alert.udid {
-                Button("Copy UDID") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(udid, forType: .string)
-                }
+                Button("Copy UDID") { Self.copy(udid) }
             }
+            // An alert's text can't be selected, and the builder's reason is often worth passing on.
+            Button("Copy Message") { Self.copy(alert.title + "\n\n" + alert.message) }
             Button("OK", role: .cancel) {}
         } message: { alert in
             Text(alert.message)
         }
+    }
+
+    private static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     /// The chosen device as saved, which has its UDID, rather than as discovered.
