@@ -1,10 +1,8 @@
 name: Release
 
-# Every push to main (i.e. every merged PR) builds a DMG and publishes it as a
+# Started by hand from the Actions tab. Builds a DMG and publishes it as a
 # GitHub release tagged v<VERSION>(<run number>), e.g. v1.0.0(42).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
