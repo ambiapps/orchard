@@ -33,6 +33,16 @@ struct BuildPlatformTests {
         }
     }
 
+    /// A Mac app with iCloud Keychain needs a development profile, which xcodebuild only creates
+    /// with `-allowProvisioningUpdates`. Simulators never need one.
+    @Test func macBuildsMayUpdateProfiles() {
+        #expect(BuildPlatform.macOS.allowsProvisioningUpdates)
+        #expect(!BuildPlatform.macOS.needsDeviceProvisioning)
+        for platform in BuildPlatform.allCases {
+            #expect(platform.allowsProvisioningUpdates == !platform.isSimulator)
+        }
+    }
+
     @Test func platformNamesAreUnique() {
         let names = BuildPlatform.allCases.map(\.platformName)
         #expect(Set(names).count == names.count)

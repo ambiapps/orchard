@@ -74,7 +74,7 @@ enum Xcode {
             "-destination", udid.map { "id=\($0)" } ?? platform.genericDestination,
             "-derivedDataPath", derivedData.path,
         ]
-        if platform.needsDeviceProvisioning {
+        if platform.allowsProvisioningUpdates {
             common += ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
         }
 

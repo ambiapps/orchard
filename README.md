@@ -77,4 +77,4 @@ Things to know:
 
 ## Requirements
 
-A Mac that only installs a builder's builds needs macOS 15+ and nothing else. To build: macOS 15+, Xcode with a signed-in developer account for physical devices, and devices that are paired with Xcode and have Developer Mode on. Devices must be registered in your team (deploying once from Xcode does this). With automatic setup on, Orchard pairs and registers devices itself.
+A Mac that only installs a builder's builds needs macOS 15+ and nothing else. To build: macOS 15+, Xcode with a signed-in developer account for physical devices and for Mac apps with capabilities that need a profile (such as iCloud Keychain), and devices that are paired with Xcode and have Developer Mode on. Devices must be registered in your team (deploying once from Xcode does this). With automatic setup on, Orchard pairs and registers devices itself.
