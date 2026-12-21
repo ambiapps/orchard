@@ -69,7 +69,13 @@ enum Deployer {
         for _ in 0..<50 where running.contains(where: { !$0.isTerminated }) {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        running.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
+        let stuck = running.filter { !$0.isTerminated }
+        guard !stuck.isEmpty else { return }
+        stuck.forEach { $0.forceTerminate() }
+        // `open` would otherwise bring the old process to the front instead of the new build.
+        for _ in 0..<20 where stuck.contains(where: { !$0.isTerminated }) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 }
 
@@ -101,11 +107,18 @@ enum MacInstaller {
 
     /// Copies the app into `applications`, replacing the old copy in one step, and returns where
     /// it went. The copy is made next to the destination first, so a failed copy leaves the old
-    /// app in place.
+    /// app in place. Never replaces another app that happens to have the same name (a release
+    /// build with another bundle id than the Debug one, or someone else's app).
     @discardableResult
     static func install(_ product: BuiltProduct, in applications: URL) throws -> URL {
         let fm = FileManager.default
         let destination = destination(for: product, in: applications)
+        if fm.fileExists(atPath: destination.path),
+           let other = bundleIdentifier(of: destination), other != product.bundleIdentifier {
+            throw DeployError.installFailed(
+                destination.path,
+                "it's another app (\(other)), not \(product.bundleIdentifier). Rename or remove it.")
+        }
         let staged = applications.appendingPathComponent(".\(UUID().uuidString)-\(product.appURL.lastPathComponent)")
         do {
             try fm.copyItem(at: product.appURL, to: staged)
@@ -116,9 +129,25 @@ enum MacInstaller {
             }
         } catch {
             try? fm.removeItem(at: staged)
-            throw DeployError.installFailed(destination.path, error.localizedDescription)
+            var reason = error.localizedDescription
+            if isPermissionError(error) {
+                reason += " Allow Orchard in System Settings › Privacy & Security › App Management."
+            }
+            throw DeployError.installFailed(destination.path, reason)
         }
         return destination
+    }
+
+    /// macOS keeps apps signed by someone else from changing an installed app unless they have
+    /// App Management permission, and a root-owned copy can't be replaced by the user at all.
+    static func isPermissionError(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        while let error = current {
+            if error.domain == NSCocoaErrorDomain, error.code == NSFileWriteNoPermissionError { return true }
+            if error.domain == NSPOSIXErrorDomain, [Int(EPERM), Int(EACCES)].contains(error.code) { return true }
+            current = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 }
 

@@ -73,4 +73,32 @@ struct MacInstallerTests {
         #expect(try build(of: applications.appendingPathComponent("Overseer.app")) == "old")
         #expect(try apps(in: applications) == ["Overseer.app"])
     }
+
+    @Test func neverReplacesAnotherAppWithTheSameName() throws {
+        let temp = try TemporaryDirectory()
+        try temp.makeDirectories("Build", "Applications")
+        let applications = temp.url.appendingPathComponent("Applications")
+        // The release app, while the pipeline builds Debug with another bundle id.
+        try makeApp("Overseer.app", in: applications, bundleID: "se.ambi.overseer", build: "release")
+        let built = try makeApp("Overseer.app", in: temp.url.appendingPathComponent("Build"),
+                                bundleID: "se.ambi.overseer.debug", build: "debug")
+
+        #expect(throws: DeployError.self) {
+            try MacInstaller.install(BuiltProduct(appURL: built, bundleIdentifier: "se.ambi.overseer.debug"),
+                                     in: applications)
+        }
+        #expect(try build(of: applications.appendingPathComponent("Overseer.app")) == "release")
+        #expect(try apps(in: applications) == ["Overseer.app"])
+    }
+
+    @Test func recognizesPermissionErrors() {
+        let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))
+        #expect(MacInstaller.isPermissionError(
+            NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                    userInfo: [NSUnderlyingErrorKey: posix])))
+        #expect(MacInstaller.isPermissionError(
+            NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)))
+        #expect(!MacInstaller.isPermissionError(
+            NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)))
+    }
 }

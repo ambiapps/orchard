@@ -23,7 +23,7 @@ Sources/Orchard/
     Xcode.swift               Finds .xcworkspace/.xcodeproj/Package.swift, lists schemes, builds, locates the .app
     Deployer.swift            Install + launch on this Mac / physical device / simulator; MacInstaller copies a
                               Mac build into /Applications over the app with its bundle id (same path, so Dock
-                              items keep working)
+                              items keep working), never one with another bundle id
     DeviceDiscovery.swift     Physical devices (devicectl JSON, paired or not) and booted simulators (simctl JSON)
     DeviceOnboarding.swift    Automatic setup of devices plugged into a headless Mac: OnboardingState, the
                               step function, the devicectl commands, DeviceLog (devices.log)
