@@ -168,6 +168,8 @@ struct ContentViewLayoutTests {
             harness.settle()
             try harness.snapshot(to: directory.appendingPathComponent("deploys-expanded-\(name).png"))
 
+            try orchardSigningSnapshot(appearance: appearance,
+                                       to: directory.appendingPathComponent("orchard-signing-\(name).png"))
             try redeploySnapshot(appearance: appearance, to: directory.appendingPathComponent("redeploy-\(name).png"))
             try unprovisionedSnapshot(appearance: appearance,
                                       to: directory.appendingPathComponent("unprovisioned-\(name).png"))
@@ -231,6 +233,39 @@ struct ContentViewLayoutTests {
     /// A builder's pipeline, with the platform it also builds for its clients, or with no devices
     /// and no platform chosen (`hosted`), when it builds every platform the scheme supports.
     /// With `branches`, clients may choose a branch, and have asked for some.
+    /// A pipeline that builds Orchard itself (this repository), signed with a team.
+    private func orchardSigningSnapshot(appearance: NSAppearance.Name, to url: URL) throws {
+        let store = makeTestStore()
+        store.signingTeams = [SigningTeam(id: "ABCDE12345", name: "Ada Lovelace")]
+        let runner = store.pipelines[0]
+        runner.config.name = "Orchard"
+        // A throwaway git repository with this one's project file, so the shot shows no real paths.
+        let repo = try TemporaryDirectory()
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Orchard.xcodeproj/project.pbxproj")
+        try repo.makeDirectories("Orchard.xcodeproj")
+        try FileManager.default.copyItem(at: project, to: repo.url.appendingPathComponent("Orchard.xcodeproj/project.pbxproj"))
+        for arguments in [["init", "-q", "-b", "main"], ["add", "."],
+                          ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Project"]] {
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            git.arguments = arguments
+            git.currentDirectoryURL = repo.url
+            try git.run()
+            git.waitUntilExit()
+        }
+        runner.config.repoPath = repo.url.path
+        runner.config.branch = "main"
+        runner.config.containerPath = "Orchard.xcodeproj"
+        runner.config.scheme = "Orchard"
+        runner.config.signingTeam = "ABCDE12345"
+        let harness = makeWindow(width: 1100, appearance: appearance, store: store)
+        defer { harness.close() }
+        harness.settle(2)  // Reads the project to find it builds Orchard.
+        harness.window.title = runner.config.name
+        try harness.snapshot(to: url)
+    }
+
     private func builderSnapshot(appearance: NSAppearance.Name, hosted: Bool = false, branches: Bool = false,
                                  to url: URL) throws {
         let store = makeTestStore()
