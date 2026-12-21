@@ -1236,7 +1236,6 @@ final class PipelineRunner: Identifiable {
         { line in log(line.allSatisfy(\.isWhitespace) ? line : "[\(name)] \(line)") }
     }
 
-    /// Removes Orchard's checkout and build products for this pipeline.
     /// The settings that sign a Mac build of Orchard itself with the pipeline's `signingTeam`;
     /// none for any other app, platform or pipeline. Orchard's project signs ad hoc, so CI needs
     /// no certificate; the team is the user's own, chosen in the pipeline's settings.
@@ -1253,6 +1252,7 @@ final class PipelineRunner: Identifiable {
         return Xcode.signingOverrides(team: team)
     }
 
+    /// Removes Orchard's checkout and build products for this pipeline.
     func cleanUp() async {
         history?.close()
         loopTask?.cancel()

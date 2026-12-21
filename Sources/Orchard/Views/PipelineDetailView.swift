@@ -207,7 +207,7 @@ struct PipelineSettingsView: View {
                         Text("Ad hoc").tag(String?.none)
                         ForEach(signingTeamOptions) { Text($0.label).tag(String?.some($0.id)) }
                     }
-                    .help("The team whose Apple Development certificate signs builds of Orchard for this Mac")
+                    .help("The team whose Apple Development certificate signs this pipeline's Mac builds of Orchard, including those shared with clients (branch builds stay ad hoc)")
                 }
             }
     }

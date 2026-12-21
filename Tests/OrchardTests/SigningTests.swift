@@ -10,9 +10,9 @@ struct SigningTests {
 
     @Test func listsOneTeamPerAppleDevelopmentCertificateTeam() {
         let teams = SigningTeam.teams(fromSubjects: [
-            ["CN": "Apple Development: Ada Lovelace (VM2W9TU64U)", "OU": "ABCDE12345", "O": "Ada Lovelace"],
-            ["CN": "Apple Development: Ada Lovelace (TLKAG539VX)", "OU": "ABCDE12345", "O": "Ada Lovelace"],
-            ["CN": "Apple Development: Ada Lovelace (TLKAG539VX)", "OU": "ZYXWV98765", "O": "Analytical Engines AB"],
+            ["CN": "Apple Development: Ada Lovelace (1111111111)", "OU": "ABCDE12345", "O": "Ada Lovelace"],
+            ["CN": "Apple Development: Ada Lovelace (2222222222)", "OU": "ABCDE12345", "O": "Ada Lovelace"],
+            ["CN": "Apple Development: Ada Lovelace (2222222222)", "OU": "ZYXWV98765", "O": "Analytical Engines AB"],
             ["CN": "Developer ID Application: Ada Lovelace (ABCDE12345)", "OU": "QQQQQ11111", "O": "Ada Lovelace"],
             ["CN": "Apple Development: No Team", "O": "No Team"],
         ])

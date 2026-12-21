@@ -230,9 +230,6 @@ struct ContentViewLayoutTests {
             url.lastPathComponent.replacingOccurrences(of: "client", with: "sidebar")))
     }
 
-    /// A builder's pipeline, with the platform it also builds for its clients, or with no devices
-    /// and no platform chosen (`hosted`), when it builds every platform the scheme supports.
-    /// With `branches`, clients may choose a branch, and have asked for some.
     /// A pipeline that builds Orchard itself (this repository), signed with a team.
     private func orchardSigningSnapshot(appearance: NSAppearance.Name, to url: URL) throws {
         let store = makeTestStore()
@@ -266,6 +263,9 @@ struct ContentViewLayoutTests {
         try harness.snapshot(to: url)
     }
 
+    /// A builder's pipeline, with the platform it also builds for its clients, or with no devices
+    /// and no platform chosen (`hosted`), when it builds every platform the scheme supports.
+    /// With `branches`, clients may choose a branch, and have asked for some.
     private func builderSnapshot(appearance: NSAppearance.Name, hosted: Bool = false, branches: Bool = false,
                                  to url: URL) throws {
         let store = makeTestStore()
