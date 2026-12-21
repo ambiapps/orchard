@@ -63,7 +63,7 @@ scripts/build-app.sh          xcodebuild's Release Orchard.app, copied to build/
 scripts/build-dmg.sh          Builds the app and packages build/Orchard-<version>-<build>.dmg
 docs/                         README screenshots (light/dark), app-icon/ previews
 .github/workflows/ci.yml      CI: `xcodebuild test` + `scripts/build-app.sh` on macos-26
-.github/workflows/release.yml Started by hand: test, build the DMG, publish a GitHub release
+.github/workflows/release.yml On every push to main: test, build the DMG, publish a GitHub release
                               tagged v<MARKETING_VERSION>(<run number>), e.g. v1.0.0(42), with the DMG attached
 ```
 
@@ -151,5 +151,5 @@ Work every bug the same way, and do it yourself rather than asking the maintaine
 - `main` is protected. Changes land only through PRs, the `Build & test` check must pass, and only the maintainer (@JagCesar) can merge. Don't try to push to `main`.
 - Work on a branch, keep each PR to one topic, and run the tests (`xcodebuild -project Orchard.xcodeproj -scheme Orchard test`) before pushing.
 - Never rebase or squash. To catch up with `main`, merge `main` into your branch. PRs are merged with merge commits.
-- **Bump the patch version in every PR.** A release is started by hand and can be cut from any merge, so every PR increments the last digit of `MARKETING_VERSION` in `Orchard.xcconfig` (e.g. `1.0.1` → `1.0.2`); the build number in parentheses comes from CI on its own. Bump minor or major only if the maintainer asks. If `main`'s version moved while your PR was open, merge `main` and bump again from its value, so two releases never share a version.
+- **Bump the patch version in every PR.** Each merge to `main` publishes a release, so every PR increments the last digit of `MARKETING_VERSION` in `Orchard.xcconfig` (e.g. `1.0.1` → `1.0.2`); the build number in parentheses comes from CI on its own. Bump minor or major only if the maintainer asks. If `main`'s version moved while your PR was open, merge `main` and bump again from its value, so two releases never share a version.
 - For UI changes, put screenshots in the PR description: before/after for changed screens, in both light and dark mode. Orchard is macOS-only.
