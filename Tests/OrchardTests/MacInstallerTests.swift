@@ -91,6 +91,38 @@ struct MacInstallerTests {
         #expect(try apps(in: applications) == ["Overseer.app"])
     }
 
+    @Test func leavesAnAppStoreCopyAlone() throws {
+        let temp = try TemporaryDirectory()
+        try temp.makeDirectories("Build", "Applications")
+        let applications = temp.url.appendingPathComponent("Applications")
+        let store = try makeApp("Overseer.app", in: applications, bundleID: "se.ambi.overseer", build: "store")
+        try FileManager.default.createDirectory(
+            at: store.appendingPathComponent("Contents/_MASReceipt"), withIntermediateDirectories: true)
+        let built = try makeApp("Overseer.app", in: temp.url.appendingPathComponent("Build"),
+                                bundleID: "se.ambi.overseer", build: "new")
+
+        #expect {
+            try MacInstaller.install(BuiltProduct(appURL: built, bundleIdentifier: "se.ambi.overseer"),
+                                     in: applications)
+        } throws: { error in
+            guard case DeployError.installFailed(_, let reason) = error else { return false }
+            return reason.contains("App Store copy") && !reason.contains("App Management")
+        }
+        #expect(try build(of: store) == "store")
+        #expect(try apps(in: applications) == ["Overseer.app"])
+    }
+
+    @Test func recognizesCopiesOwnedByRoot() throws {
+        // Every Mac has this one, owned by root like an App Store or installer copy.
+        let rootOwned = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        let reason = try #require(MacInstaller.notReplaceable(rootOwned))
+        #expect(reason.contains("belongs to root"))
+
+        let temp = try TemporaryDirectory()
+        let own = try makeApp("Overseer.app", in: temp.url, bundleID: "se.ambi.overseer", build: "1")
+        #expect(MacInstaller.notReplaceable(own) == nil)
+    }
+
     @Test func recognizesPermissionErrors() {
         let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))
         #expect(MacInstaller.isPermissionError(

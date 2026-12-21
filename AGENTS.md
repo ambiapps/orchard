@@ -27,7 +27,8 @@ Sources/Orchard/
     Xcode.swift               Finds .xcworkspace/.xcodeproj/Package.swift, lists schemes, builds, locates the .app
     Deployer.swift            Install + launch on this Mac / physical device / simulator; MacInstaller copies a
                               Mac build into /Applications over the app with its bundle id (same path, so Dock
-                              items keep working), never one with another bundle id; SelfRelauncher handles
+                              items keep working), never one with another bundle id, nor an App Store or root-owned copy
+                              (`notReplaceable`: the user can't replace it, App Management or not); SelfRelauncher handles
                               a build of Orchard itself (see "Orchard building itself")
     DeviceDiscovery.swift     Physical devices (devicectl JSON, paired or not) and booted simulators (simctl JSON)
     DeviceOnboarding.swift    Automatic setup of devices plugged into a headless Mac: OnboardingState, the

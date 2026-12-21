@@ -199,6 +199,9 @@ enum MacInstaller {
                 destination.path,
                 "it's another app (\(other)), not \(product.bundleIdentifier). Rename or remove it.")
         }
+        if fm.fileExists(atPath: destination.path), let reason = notReplaceable(destination) {
+            throw DeployError.installFailed(destination.path, reason)
+        }
         let staged = applications.appendingPathComponent(".\(UUID().uuidString)-\(product.appURL.lastPathComponent)")
         do {
             try fm.copyItem(at: product.appURL, to: staged)
@@ -216,6 +219,24 @@ enum MacInstaller {
             throw DeployError.installFailed(destination.path, reason)
         }
         return destination
+    }
+
+    /// Why the installed copy isn't Orchard's to replace, or nil if it is. An App Store copy, or
+    /// one an installer put there, belongs to root: the user can't replace it, and App Management
+    /// permission doesn't change that. Deleting it in Finder asks for an admin password once.
+    static func notReplaceable(_ app: URL) -> String? {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: app.appendingPathComponent("Contents/_MASReceipt").path) {
+            return "it's the App Store copy, which Orchard can't replace. "
+                + "Delete it in Finder and Orchard installs its builds there."
+        }
+        let attributes = try? fm.attributesOfItem(atPath: app.path)
+        if let owner = attributes?[.ownerAccountID] as? NSNumber, owner.uint32Value != getuid() {
+            let name = attributes?[.ownerAccountName] as? String
+            return "it belongs to \(name ?? "another user"), so Orchard can't replace it. "
+                + "Delete it in Finder and Orchard installs its builds there."
+        }
+        return nil
     }
 
     /// macOS keeps apps signed by someone else from changing an installed app unless they have
