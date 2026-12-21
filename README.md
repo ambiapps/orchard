@@ -10,7 +10,7 @@ A macOS app that watches a git branch and, whenever it moves, builds the app and
 ./scripts/build-app.sh --install
 ```
 
-This builds `build/Orchard.app` and copies it to `~/Applications`. You can also open `Orchard.xcodeproj` in Xcode and run it, or point an Orchard pipeline at this repo with the `Orchard` scheme and This Mac as a device: Orchard installs each build of itself into `/Applications` and relaunches into it once no pipeline is busy.
+This builds `build/Orchard.app` and copies it to `~/Applications`. You can also open `Orchard.xcodeproj` in Xcode and run it, or point an Orchard pipeline at this repo with the `Orchard` scheme and This Mac as a device: Orchard installs each build of itself into `/Applications` and relaunches into it once no pipeline is busy. Orchard's project signs ad hoc; to sign these builds with your own team instead, pick it under **Sign Orchard with** in that pipeline's Build settings (it lists the teams of the Apple Development certificates in your keychain, and the choice stays in your settings, not in the repository).
 
 Run the tests with `xcodebuild -project Orchard.xcodeproj -scheme Orchard test` (or ⌘U in Xcode). CI runs them, plus the app bundle build, on every pull request.
 

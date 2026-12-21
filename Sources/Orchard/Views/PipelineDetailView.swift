@@ -48,6 +48,8 @@ struct PipelineSettingsView: View {
     @State private var loadingBranches = false
     @State private var loadingSchemes = false
     @State private var repoError: String?
+    /// Whether the chosen project builds Orchard itself, which can then be signed with a team.
+    @State private var buildsOrchard = false
 
     var body: some View {
         Form {
@@ -137,7 +139,14 @@ struct PipelineSettingsView: View {
         .navigationTitle(runner.config.name)
         .navigationSubtitle(runner.statusLabel)
         .task(id: runner.config.repoPath) { await loadRepository() }
-        .task(id: [runner.config.repoPath, runner.config.containerPath].compactMap { $0 }) { await loadSchemes() }
+        .task(id: [runner.config.repoPath, runner.config.containerPath].compactMap { $0 }) {
+            buildsOrchard = runner.config.repoURL.map {
+                Xcode.builds(bundleIdentifier: Bundle.main.bundleIdentifier ?? "se.ambi.Orchard",
+                             container: runner.config.containerPath, in: $0)
+            } ?? false
+            if buildsOrchard { await store.loadSigningTeams() }
+            await loadSchemes()
+        }
     }
 
     @ViewBuilder
@@ -193,7 +202,21 @@ struct PipelineSettingsView: View {
                     }
                     .help("Which platforms to build for clients, besides those of this Mac's own devices")
                 }
+                if buildsOrchard {
+                    Picker("Sign Orchard with", selection: $runner.config.signingTeam) {
+                        Text("Ad hoc").tag(String?.none)
+                        ForEach(signingTeamOptions) { Text($0.label).tag(String?.some($0.id)) }
+                    }
+                    .help("The team whose Apple Development certificate signs this pipeline's Mac builds of Orchard, including those shared with clients (branch builds stay ad hoc)")
+                }
             }
+    }
+
+    /// The keychain's teams, keeping the chosen one even when its certificate isn't there.
+    private var signingTeamOptions: [SigningTeam] {
+        let teams = store.signingTeams
+        guard let chosen = runner.config.signingTeam, !teams.contains(where: { $0.id == chosen }) else { return teams }
+        return [SigningTeam(id: chosen, name: "Missing certificate")] + teams
     }
 
     /// The builder's branches, keeping the chosen one even if the builder no longer lists it.
