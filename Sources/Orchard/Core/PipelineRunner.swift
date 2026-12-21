@@ -138,6 +138,9 @@ final class PipelineRunner: Identifiable {
     var failedBranches: [String: String] = [:]
     /// Builder: the requested branch being built now.
     var buildingBranch: String?
+    /// The commit the pipeline's checkout was last brought to, set once that's done, so the
+    /// settings column reads the new files then (and not while the checkout is being rewritten).
+    var checkoutCommit: String?
     /// Builder: why the branches couldn't be listed.
     private(set) var branchError: String?
     @ObservationIgnored private var checkingBranches = false
@@ -492,6 +495,7 @@ final class PipelineRunner: Identifiable {
             status = .preparing
             append(.step, "Checking out \(branch) @ \(commit.shortSHA)")
             try await Git.prepareWorktree(at: dirs.checkout, repo: repo, branch: branch, commit: commit, log: raw)
+            checkoutCommit = commit
             let subject = await Git.subject(of: commit, in: dirs.checkout)
             update { $0.subject = subject }
             if let subject { append(.info, "“\(subject)”") }
@@ -1240,6 +1244,36 @@ final class PipelineRunner: Identifiable {
     nonisolated static func prefixing(_ log: @escaping @Sendable (String) -> Void,
                                       with name: String) -> @Sendable (String) -> Void {
         { line in log(line.allSatisfy(\.isWhitespace) ? line : "[\(name)] \(line)") }
+    }
+
+    /// Where the settings column reads projects, schemes and the project file from: the
+    /// pipeline's own checkout of the branch once a run made one, since that's what gets built.
+    /// The user's clone is only fetched, never updated, so its files can be far behind.
+    var settingsSource: URL? {
+        config.repoURL.map { Self.settingsSource(repo: $0, checkout: Paths.pipeline(config.id).checkout) }
+    }
+
+    nonisolated static func settingsSource(repo: URL, checkout: URL) -> URL {
+        checkoutBelongs(checkout, to: repo) ? checkout : repo
+    }
+
+    /// Whether `checkout` is a worktree of `repo`: its `.git` file points into `repo`'s `.git`.
+    /// Not when the pipeline was switched to another repository since its last run, or when a
+    /// run hasn't finished making it.
+    nonisolated static func checkoutBelongs(_ checkout: URL, to repo: URL) -> Bool {
+        guard let link = try? String(contentsOf: checkout.appendingPathComponent(".git"), encoding: .utf8),
+              link.hasPrefix("gitdir:") else { return false }
+        let gitDir = URL(fileURLWithPath: link.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines))
+            .resolvingSymlinksInPath().path
+        return gitDir.hasPrefix(repo.resolvingSymlinksInPath().appendingPathComponent(".git").path + "/")
+    }
+
+    /// The project to build when the saved one is gone from `containers`: a pipeline saved while
+    /// the repository had only a Package.swift ("") keeps working through xcodebuild's own
+    /// lookup once that's replaced by one project, but should name that project. Nil otherwise.
+    nonisolated static func replacementContainer(for saved: String?, in containers: [String]) -> String? {
+        guard saved == "", !containers.contains(""), containers.count == 1 else { return nil }
+        return containers[0]
     }
 
     /// The settings that sign a Mac build of Orchard itself with the pipeline's `signingTeam`;
