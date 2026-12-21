@@ -48,7 +48,14 @@ enum Deployer {
     private static func deployToThisMac(_ product: BuiltProduct,
                                         log: @escaping @Sendable (String) -> Void) async throws {
         if product.bundleIdentifier == Bundle.main.bundleIdentifier {
-            log("Skipping relaunch: the built app is Orchard itself.")
+            // Orchard itself: quitting now would stop this run (and every other pipeline), so
+            // install over the running app and relaunch into it once nothing is busy.
+            let installed = try MacInstaller.install(product, in: MacInstaller.applicationsFolder)
+            log("Installed \(installed.path)")
+            if let relauncher = await SelfRelauncher.shared {
+                await relauncher.schedule(installed)
+                log("This is Orchard itself: it relaunches into the new build once no pipeline is busy.")
+            }
             return
         }
         await terminateRunningInstances(of: product.bundleIdentifier, log: log)
@@ -81,6 +88,77 @@ enum Deployer {
 
 /// Puts a Mac build in /Applications, in place of the copy already there, so there's one copy
 /// of the app (as on a phone) and Dock items and Login Items keep pointing at it.
+/// Relaunches Orchard into a build of itself that a pipeline installed: waits until no pipeline
+/// is building or deploying (so the run that installed it is finished and saved), then starts a
+/// helper that opens the new app once this process has exited, and quits.
+@MainActor
+final class SelfRelauncher {
+    /// Set by the app at launch; nil in tests, where nothing relaunches.
+    static var shared: SelfRelauncher?
+
+    private let isBusy: @MainActor () -> Bool
+    private let relaunch: @MainActor (URL) throws -> Void
+    private let interval: Duration
+    /// The newest installed build, if a relaunch is waiting for pipelines.
+    private(set) var pending: URL?
+    private var waiting: Task<Void, Never>?
+
+    init(isBusy: @escaping @MainActor () -> Bool,
+         interval: Duration = .seconds(2),
+         relaunch: @escaping @MainActor (URL) throws -> Void = SelfRelauncher.quitAndOpen) {
+        self.isBusy = isBusy
+        self.interval = interval
+        self.relaunch = relaunch
+    }
+
+    /// Relaunches into `app` once no pipeline is busy. A later install replaces an earlier one
+    /// that's still waiting.
+    func schedule(_ app: URL) {
+        pending = app
+        guard waiting == nil else { return }
+        waiting = Task { [self] in
+            await Updater.waitUntilIdle({ isBusy() }, polling: interval)
+            waiting = nil
+            guard let app = pending else { return }
+            pending = nil
+            do {
+                try relaunch(app)
+            } catch {
+                NSLog("Orchard: couldn't relaunch into %@: %@", app.path, error.localizedDescription)
+            }
+        }
+    }
+
+    /// Waits until `schedule`'s relaunch has happened, for tests.
+    func settled() async { await waiting?.value }
+
+    static func quitAndOpen(_ app: URL) throws {
+        PipelineHistory.flushAll()
+        try startOpener(for: app)
+        NSApp.terminate(nil)
+    }
+
+    /// Starts a helper that waits for `pid` to exit, then opens `app` (`open` would only bring the
+    /// running Orchard to the front). Launched with `Process` rather than `Shell` because it has
+    /// to outlive Orchard.
+    nonisolated static func startOpener(for app: URL, opener: String = "/usr/bin/open",
+                            waitingFor pid: Int32 = ProcessInfo.processInfo.processIdentifier) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", openerScript, "orchard-relaunch", String(pid), app.path, opener]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+    }
+
+    /// `$1` pid to wait for, `$2` the app, `$3` the command that opens it (tests pass another).
+    nonisolated static let openerScript = #"""
+        while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+        "$3" "$2"
+        """#
+}
+
 enum MacInstaller {
     static let applicationsFolder = URL(fileURLWithPath: "/Applications", isDirectory: true)
 

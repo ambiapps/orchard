@@ -38,6 +38,7 @@ struct OrchardApp: App {
         let store = AppStore()
         let updater = Updater()
         updater.isBusy = { [store] in store.anyBusy }
+        SelfRelauncher.shared = SelfRelauncher(isBusy: { [store] in store.anyBusy })
         updater.start()
         _store = State(initialValue: store)
         _updater = State(initialValue: updater)

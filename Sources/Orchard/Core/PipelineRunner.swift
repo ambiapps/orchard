@@ -1439,6 +1439,9 @@ final class PipelineHistory {
     /// Waits for pending writes, so tests can read the files.
     func flush() { Self.io.sync {} }
 
+    /// Waits for every pipeline's pending writes, before Orchard quits.
+    static func flushAll() { io.sync {} }
+
     private nonisolated static func decode(_ data: Data) -> [LogLine] {
         let decoder = JSONDecoder()
         return data.split(separator: UInt8(ascii: "\n")).compactMap {

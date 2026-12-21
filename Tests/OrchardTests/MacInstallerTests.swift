@@ -101,4 +101,46 @@ struct MacInstallerTests {
         #expect(!MacInstaller.isPermissionError(
             NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)))
     }
+
+    // MARK: Orchard deploying itself
+
+    @MainActor
+    @Test func relaunchesIntoTheNewestBuildOnceNothingIsBusy() async throws {
+        var busy = true
+        var relaunched: [URL] = []
+        let relauncher = SelfRelauncher(isBusy: { busy }, interval: .milliseconds(20),
+                                        relaunch: { relaunched.append($0) })
+
+        relauncher.schedule(URL(fileURLWithPath: "/Applications/Orchard.app/first"))
+        relauncher.schedule(URL(fileURLWithPath: "/Applications/Orchard.app"))
+        try await Task.sleep(for: .milliseconds(100))
+        // The run that installed it (or another pipeline) is still going.
+        #expect(relaunched.isEmpty)
+        #expect(relauncher.pending?.path == "/Applications/Orchard.app")
+
+        busy = false
+        await relauncher.settled()
+        #expect(relaunched.map(\.path) == ["/Applications/Orchard.app"])
+        #expect(relauncher.pending == nil)
+    }
+
+    @Test func opensTheAppOnlyAfterOrchardHasQuit() async throws {
+        let temp = try TemporaryDirectory()
+        let opened = temp.url.appendingPathComponent("opened")
+        let orchard = Process()  // Stands in for the running Orchard.
+        orchard.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        orchard.arguments = ["60"]
+        try orchard.run()
+
+        // `touch` stands in for `open`: the "app" it's given is a marker file.
+        try SelfRelauncher.startOpener(for: opened, opener: "/usr/bin/touch", waitingFor: orchard.processIdentifier)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!FileManager.default.fileExists(atPath: opened.path))
+
+        orchard.terminate()
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: opened.path) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(FileManager.default.fileExists(atPath: opened.path))
+    }
 }
