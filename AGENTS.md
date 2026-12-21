@@ -142,7 +142,7 @@ Work every bug the same way, and do it yourself rather than asking the maintaine
 1. **Reproduce it first**, ideally as a failing test. For UI bugs, use `WindowHarness` to recreate the state (for example, drag a split view divider with `setPosition(_:ofDividerAt:)`) and print the frames. Don't run the app against the user's real pipelines: a build you run shares the installed Orchard's defaults, and tests must use `makeTestStore()`.
 2. **Find the root cause** before changing code, and fix that, not the symptom.
 3. **Write a regression test** that fails on `main` and passes with the fix. Check it really fails on `main` (for example, in a throwaway `git worktree` of `main` with just the new test copied in).
-4. **Verify the fix** with `xcodebuild … test`, and for UI changes render before/after screenshots in light and dark mode (`ORCHARD_SCREENSHOTS`), then look at them.
+4. **Verify the fix** with `xcodebuild … test`, and for UI changes render before/after screenshots in light and dark mode (`TEST_RUNNER_ORCHARD_SCREENSHOTS`), then look at them.
 5. **Update this file** if the bug revealed a rule or gotcha future agents need.
 6. **Open a PR** that explains the root cause, the fix and how it was verified, with the screenshots. Have a separate agent review the PR and address its findings. Merge only if the maintainer asked you to (with a merge commit, once `Build & test` passes); otherwise leave it for them.
 

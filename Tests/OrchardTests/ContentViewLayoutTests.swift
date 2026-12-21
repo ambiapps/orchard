@@ -65,7 +65,7 @@ struct ContentViewLayoutTests {
         #expect(activity.width >= Layout.activityMin - 0.5)
     }
 
-    /// Writes screenshots for PR descriptions: `ORCHARD_SCREENSHOTS=<dir> swift test --filter screenshots`.
+    /// Writes screenshots for PR descriptions: `TEST_RUNNER_ORCHARD_SCREENSHOTS=<dir> xcodebuild -project Orchard.xcodeproj -scheme Orchard test`.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ORCHARD_SCREENSHOTS"] != nil))
     func screenshots() throws {
         let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ORCHARD_SCREENSHOTS"]!)

@@ -32,7 +32,7 @@ struct AppVersion: Comparable, CustomStringConvertible, Sendable {
         self.init(components: parts.map { $0! }, build: build)
     }
 
-    /// The running app's version, or nil when it isn't a bundled .app (`swift run`).
+    /// The running app's version, or nil when it has no CFBundleShortVersionString.
     static func current(bundle: Bundle = .main) -> AppVersion? {
         guard let marketing = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         else { return nil }
@@ -222,7 +222,7 @@ final class Updater {
         return tag == failed ? .none : .install
     }
 
-    /// Whether `version` should be offered over `current`. Without a current version (`swift run`)
+    /// Whether `version` should be offered over `current`. Without a current version
     /// any release counts, so a manual check can still point at the download.
     /// A local `build-app.sh` build has build number 1, so it's compared by marketing version
     /// only: the release of the version you just built isn't offered as an update.
