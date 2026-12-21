@@ -138,8 +138,8 @@ struct PipelineSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle(runner.config.name)
         .navigationSubtitle(runner.statusLabel)
-        .task(id: [runner.config.repoPath, runner.config.lastAttemptedCommit].compactMap { $0 }) { await loadRepository() }
-        .task(id: [runner.config.repoPath, runner.config.containerPath, runner.config.lastAttemptedCommit].compactMap { $0 }) {
+        .task(id: [runner.config.repoPath, runner.config.branch, runner.checkoutCommit].compactMap { $0 }) { await loadRepository() }
+        .task(id: [runner.config.repoPath, runner.config.containerPath, runner.checkoutCommit].compactMap { $0 }) {
             buildsOrchard = runner.settingsSource.map {
                 Xcode.builds(bundleIdentifier: Bundle.main.bundleIdentifier ?? "se.ambi.Orchard",
                              container: runner.config.containerPath, in: $0)

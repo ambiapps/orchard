@@ -136,11 +136,17 @@ struct XcodeTests {
     /// falls back to the user's clone, which Orchard only fetches, before the first run.
     @Test func settingsReadThePipelinesCheckoutOnceThereIsOne() throws {
         let dir = try TemporaryDirectory()
-        try dir.makeDirectories("clone", "checkout")
+        try dir.makeDirectories("clone/.git/worktrees/checkout", "other/.git/worktrees/checkout", "checkout")
         let clone = dir.url.appendingPathComponent("clone"), checkout = dir.url.appendingPathComponent("checkout")
-        #expect(PipelineRunner.settingsSource(repo: clone, checkout: checkout) == clone)
-        try dir.write("checkout/.git", "gitdir: /somewhere\n")
+        #expect(PipelineRunner.settingsSource(repo: clone, checkout: checkout) == clone)  // No run yet.
+        try dir.write("checkout/.git", "gitdir: \(clone.path)/.git/worktrees/checkout\n")
         #expect(PipelineRunner.settingsSource(repo: clone, checkout: checkout) == checkout)
+        // The pipeline was switched to another repository since: its checkout is the old one's.
+        try dir.write("checkout/.git", "gitdir: \(dir.url.path)/other/.git/worktrees/checkout\n")
+        #expect(PipelineRunner.settingsSource(repo: clone, checkout: checkout) == clone)
+        // A clone whose name starts like the other's doesn't count.
+        try dir.write("checkout/.git", "gitdir: \(clone.path)-old/.git/worktrees/checkout\n")
+        #expect(PipelineRunner.settingsSource(repo: clone, checkout: checkout) == clone)
     }
 
     @Test func replacesAPackageSwiftThatBecameOneProject() {

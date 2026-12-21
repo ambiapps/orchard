@@ -138,6 +138,9 @@ final class PipelineRunner: Identifiable {
     var failedBranches: [String: String] = [:]
     /// Builder: the requested branch being built now.
     var buildingBranch: String?
+    /// The commit the pipeline's checkout was last brought to, set once that's done, so the
+    /// settings column reads the new files then (and not while the checkout is being rewritten).
+    var checkoutCommit: String?
     /// Builder: why the branches couldn't be listed.
     private(set) var branchError: String?
     @ObservationIgnored private var checkingBranches = false
@@ -492,6 +495,7 @@ final class PipelineRunner: Identifiable {
             status = .preparing
             append(.step, "Checking out \(branch) @ \(commit.shortSHA)")
             try await Git.prepareWorktree(at: dirs.checkout, repo: repo, branch: branch, commit: commit, log: raw)
+            checkoutCommit = commit
             let subject = await Git.subject(of: commit, in: dirs.checkout)
             update { $0.subject = subject }
             if let subject { append(.info, "“\(subject)”") }
@@ -1250,8 +1254,18 @@ final class PipelineRunner: Identifiable {
     }
 
     nonisolated static func settingsSource(repo: URL, checkout: URL) -> URL {
-        // A worktree has a `.git` file; a half-made folder without one isn't a checkout.
-        FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path) ? checkout : repo
+        checkoutBelongs(checkout, to: repo) ? checkout : repo
+    }
+
+    /// Whether `checkout` is a worktree of `repo`: its `.git` file points into `repo`'s `.git`.
+    /// Not when the pipeline was switched to another repository since its last run, or when a
+    /// run hasn't finished making it.
+    nonisolated static func checkoutBelongs(_ checkout: URL, to repo: URL) -> Bool {
+        guard let link = try? String(contentsOf: checkout.appendingPathComponent(".git"), encoding: .utf8),
+              link.hasPrefix("gitdir:") else { return false }
+        let gitDir = URL(fileURLWithPath: link.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines))
+            .resolvingSymlinksInPath().path
+        return gitDir.hasPrefix(repo.resolvingSymlinksInPath().appendingPathComponent(".git").path + "/")
     }
 
     /// The project to build when the saved one is gone from `containers`: a pipeline saved while
