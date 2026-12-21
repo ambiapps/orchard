@@ -112,11 +112,12 @@ struct MacInstallerTests {
         #expect(try apps(in: applications) == ["Overseer.app"])
     }
 
-    @Test func recognizesCopiesOwnedByRoot() throws {
+    // As root, every copy is replaceable, so there's nothing to check.
+    @Test(.enabled(if: getuid() != 0)) func recognizesCopiesOwnedByRoot() throws {
         // Every Mac has this one, owned by root like an App Store or installer copy.
         let rootOwned = URL(fileURLWithPath: "/System/Applications/Calculator.app")
         let reason = try #require(MacInstaller.notReplaceable(rootOwned))
-        #expect(reason.contains("belongs to root"))
+        #expect(reason.contains("installed by an installer or macOS"))
 
         let temp = try TemporaryDirectory()
         let own = try makeApp("Overseer.app", in: temp.url, bundleID: "se.ambi.overseer", build: "1")

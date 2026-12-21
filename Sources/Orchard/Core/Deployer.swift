@@ -223,20 +223,22 @@ enum MacInstaller {
 
     /// Why the installed copy isn't Orchard's to replace, or nil if it is. An App Store copy, or
     /// one an installer put there, belongs to root: the user can't replace it, and App Management
-    /// permission doesn't change that. Deleting it in Finder asks for an admin password once.
+    /// permission doesn't change that. A copy another user owns but lets the user write is fine.
     static func notReplaceable(_ app: URL) -> String? {
         let fm = FileManager.default
+        let fix = "Delete it in Finder and Orchard will install its builds there from then on."
         if fm.fileExists(atPath: app.appendingPathComponent("Contents/_MASReceipt").path) {
-            return "it's the App Store copy, which Orchard can't replace. "
-                + "Delete it in Finder and Orchard installs its builds there."
+            return "it's the App Store copy, which Orchard can't replace. \(fix)"
         }
         let attributes = try? fm.attributesOfItem(atPath: app.path)
-        if let owner = attributes?[.ownerAccountID] as? NSNumber, owner.uint32Value != getuid() {
-            let name = attributes?[.ownerAccountName] as? String
-            return "it belongs to \(name ?? "another user"), so Orchard can't replace it. "
-                + "Delete it in Finder and Orchard installs its builds there."
+        guard let owner = attributes?[.ownerAccountID] as? NSNumber, owner.uint32Value != getuid(),
+              !fm.isWritableFile(atPath: app.path)
+        else { return nil }
+        if owner.uint32Value == 0 {
+            return "it was installed by an installer or macOS, so Orchard can't replace it. \(fix)"
         }
-        return nil
+        let name = attributes?[.ownerAccountName] as? String
+        return "it belongs to \(name.map { "the user \($0)" } ?? "another user"), so Orchard can't replace it. \(fix)"
     }
 
     /// macOS keeps apps signed by someone else from changing an installed app unless they have
