@@ -93,8 +93,7 @@ extension Xcode {
     }
 
     /// Build settings that sign with `team`'s Apple Development certificate instead of the
-    /// project's own signing. No provisioning profile is needed for a Mac app without
-    /// capabilities, so no `-allowProvisioningUpdates`.
+    /// project's own signing. Orchard has no capabilities, so it needs no provisioning profile.
     static func signingOverrides(team: String) -> [String] {
         ["DEVELOPMENT_TEAM=\(team)", "CODE_SIGN_STYLE=Automatic", "CODE_SIGN_IDENTITY=Apple Development"]
     }

@@ -54,6 +54,12 @@ enum BuildPlatform: String, Codable, Hashable, CaseIterable, Sendable {
     /// Whether apps for this platform are signed with a profile that lists the devices they run on.
     var needsDeviceProvisioning: Bool { !isSimulator && self != .macOS }
 
+    /// Whether xcodebuild may create profiles and register the destination device for this
+    /// platform. Includes the Mac: a Mac app with a capability that needs a profile (such as
+    /// `keychain-access-groups` for iCloud Keychain) fails to sign without one. A project that
+    /// needs no profile (ad hoc, or a Mac app without such capabilities) is unaffected.
+    var allowsProvisioningUpdates: Bool { !isSimulator }
+
     /// Maps devicectl / simctl platform names (`iOS`, `xrOS`, …) to a build platform.
     init?(devicePlatform: String, simulator: Bool) {
         switch (devicePlatform.lowercased(), simulator) {
