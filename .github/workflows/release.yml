@@ -20,15 +20,15 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Test
-        run: swift test
+        run: xcodebuild -project Orchard.xcodeproj -scheme Orchard -derivedDataPath build/DerivedData test
 
       - name: Build DMG
         id: build
         env:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
-          VERSION="$(tr -d '[:space:]' < VERSION)"
           DMG="$(./scripts/build-dmg.sh | tail -n 1)"
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Orchard.app/Contents/Info.plist)"
           {
             echo "tag=v$VERSION($BUILD_NUMBER)"
             echo "dmg=$DMG"

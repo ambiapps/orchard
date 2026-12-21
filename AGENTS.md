@@ -11,9 +11,13 @@ It shells out to the developer's own tools: `git`, `xcodebuild`, `xcrun devicect
 ## Layout
 
 ```
-Package.swift                 SwiftPM package: executable target Orchard + test target OrchardTests
+Orchard.xcodeproj             The only build: app target Orchard (se.ambi.Orchard in every configuration, ad-hoc
+                              signed) + unit-test target OrchardTests hosted in the app. Synchronized folders,
+                              so adding a file doesn't touch project.pbxproj. Shared scheme `Orchard`
+Orchard.xcconfig              MARKETING_VERSION (CFBundleShortVersionString); every PR bumps its patch digit
 Sources/Orchard/
-  OrchardApp.swift            @main: main window, menu bar extra, AppDelegate (keeps running after window closes)
+  OrchardApp.swift            @main: main window, menu bar extra, AppDelegate (keeps running after window closes);
+                              under tests runs an empty TestHostApp instead (AppEnvironment.isRunningTests)
   Core/
     Models.swift              BuildPlatform, Device, PipelineConfig (persisted), RunRecord, LogLine
     AppStore.swift            @Observable root state: list of PipelineRunners, discovered devices, persistence
@@ -53,14 +57,14 @@ Sources/Orchard/
     SettingsView.swift        The Settings window: "Set up connected devices automatically", Builder, Client
 Tests/OrchardTests/           Swift Testing (`import Testing`, `@Test`, `#expect`) unit tests
 Resources/AppIcon.icon/       Liquid Glass app icon (Icon Composer document: icon.json + SVG layers)
-VERSION                       Marketing version (CFBundleShortVersionString); every PR bumps its patch digit
-scripts/build-app.sh          Builds build/Orchard.app (release, ad-hoc signed, icon compiled with actool);
+Resources/Info.plist          The app's Info.plist (versions and bundle id come from build settings)
+scripts/build-app.sh          xcodebuild's Release Orchard.app, copied to build/Orchard.app;
                               --install copies to ~/Applications. BUILD_NUMBER env sets CFBundleVersion (default 1)
 scripts/build-dmg.sh          Builds the app and packages build/Orchard-<version>-<build>.dmg
 docs/                         README screenshots (light/dark), app-icon/ previews
-.github/workflows/ci.yml      CI: `swift test` + `scripts/build-app.sh` on macos-26
+.github/workflows/ci.yml      CI: `xcodebuild test` + `scripts/build-app.sh` on macos-26
 .github/workflows/release.yml Started by hand: test, build the DMG, publish a GitHub release
-                              tagged v<VERSION>(<run number>), e.g. v1.0.0(42), with the DMG attached
+                              tagged v<MARKETING_VERSION>(<run number>), e.g. v1.0.0(42), with the DMG attached
 ```
 
 ## How a run works
@@ -98,22 +102,24 @@ Both are opt-in and independent (a Mac can be both). With neither on, Orchard op
 ## Build, run, test
 
 ```bash
-swift build                    # debug build
-swift test                     # all tests
+xcodebuild -project Orchard.xcodeproj -scheme Orchard build   # debug build
+xcodebuild -project Orchard.xcodeproj -scheme Orchard test    # all tests
 ./scripts/build-app.sh         # release Orchard.app in build/
 ./scripts/build-app.sh --install
 ```
 
-You can also open `Package.swift` in Xcode. `swift run` works too: `AppDelegate` sets the activation policy so the bare executable gets a window.
+Or open `Orchard.xcodeproj` in Xcode. There is no `Package.swift`: a Swift package builds a bare executable, not an `.app`, so Orchard couldn't build and deploy itself. Every configuration uses the one bundle id `se.ambi.Orchard`, so a build you run shares the installed Orchard's defaults (its real pipelines). Quit the installed one first.
+
+Tests run inside Orchard.app as their test host. `AppEnvironment.isRunningTests` (XCTest's environment variables) makes it run an empty `TestHostApp` instead of `OrchardApp`, and turns off `Notifier`, so a test run never loads or runs the user's pipelines. xcodebuild passes an environment variable to the tests only with a `TEST_RUNNER_` prefix, as below.
 
 ## Tests
 
 - Tests live in `Tests/OrchardTests/`, one file per area: `BuildPlatformTests`, `PipelineConfigTests`, `XcodeTests`, `GitTests`, `ShellTests`, `ContentViewLayoutTests`, `ActivityViewLayoutTests`, `DeployOutcomeTests`, `MacInstallerTests`, `UpdaterTests`, `PipelineHistoryTests`, `DeviceDiscoveryTests`, `DeviceOnboardingTests`, `ProvisioningTests`, `DeviceRegistrationTests`, `BranchBuildTests`, `BranchPickerTests`, `SharingTests` (which starts a real `BuildServer` on a free localhost port and gives runners a temporary `sharedRoot`), `ParallelDeployTests` (which gives `PipelineRunner` a fake `deployer`, so deploys run without devices). `TemporaryDirectory` is the shared helper for throwaway directories.
 - `WindowHarness` hosts a SwiftUI view in a real `NSWindow`, so tests can drive and check the AppKit layout SwiftUI produces (split views, column widths) and render PNGs without Screen Recording permission. Its `OffscreenWindow` sits far off screen and behind everything, so test runs never cover the developer's windows. It still caps its size at the screen's, as AppKit does for on-screen windows (the layout tests pass on CI only with that cap); keep any new test windows off screen the same way (an `NSAlert` panel can't be moved off screen, so lay it out with `layout()` and render it without ordering it in). `makeTestStore()` gives an in-memory `AppStore` (no history on disk) without device discovery; never build one on `.standard` in tests. For automatic setup, pass fake `DeviceOnboarding.Commands` to `AppStore`, feed `onboard(_:)` the `PhysicalDevice`s of each poll and `await onboardingSettled()`; tests must never run the real `devicectl manage pair`.
-- `ORCHARD_SCREENSHOTS=<dir> swift test --filter screenshots` renders the main window in light and dark mode for PR descriptions, including a `deploys` state with sample runs and expanded commit list a `devices` state with a mixed device list, a `redeploy` state with a device that can be deployed again, an `unprovisioned` state with a chosen device the latest build's profile doesn't list (`unprovisioned-client` with the request button), an `onboarding` state with a device in each automatic-setup state, the Settings window (`settings-off`, `settings-on`, `settings-builder`, `settings-builder-key`, `settings-client`, `settings-client-pairing`), a `builder` pipeline (`builder-no-devices` for one with no devices, `builder-branches` for one whose clients chose branches), and a `client` pipeline with and without device support (`client`, `client-setup`; `client-branch` with a branch chosen, `client-branch-failed` with its build failed), and the branch picker's popover (`branch-search`, `branch-search-filtered`). The Liquid Glass sidebar comes out blank in these renders (the window server draws it); say so in the PR.
+- `TEST_RUNNER_ORCHARD_SCREENSHOTS=<dir> xcodebuild -project Orchard.xcodeproj -scheme Orchard test` (add `-only-testing:OrchardTests/<Suite>` for one suite) renders the main window in light and dark mode for PR descriptions, including a `deploys` state with sample runs and expanded commit list a `devices` state with a mixed device list, a `redeploy` state with a device that can be deployed again, an `unprovisioned` state with a chosen device the latest build's profile doesn't list (`unprovisioned-client` with the request button), an `onboarding` state with a device in each automatic-setup state, the Settings window (`settings-off`, `settings-on`, `settings-builder`, `settings-builder-key`, `settings-client`, `settings-client-pairing`), a `builder` pipeline (`builder-no-devices` for one with no devices, `builder-branches` for one whose clients chose branches), and a `client` pipeline with and without device support (`client`, `client-setup`; `client-branch` with a branch chosen, `client-branch-failed` with its build failed), and the branch picker's popover (`branch-search`, `branch-search-filtered`). The Liquid Glass sidebar comes out blank in these renders (the window server draws it); say so in the PR.
 - They use `@testable import Orchard`, so test internal (not `private`) symbols. To test something that's `private`, test it through its public entry point, as `GitTests` does for `parseRefs`, or relax it to internal.
 - `GitTests` runs real `git` against temporary repos (a bare repo stands in as `origin`). Pass identity with `-c user.name=… -c user.email=…`, because CI has no global git config.
-- `ORCHARD_NETWORK_TESTS=1 swift test --filter Updater` downloads the latest real release and stages its app, to check the self-update download path end to end. CI doesn't run it.
+- `TEST_RUNNER_ORCHARD_NETWORK_TESTS=1 xcodebuild -project Orchard.xcodeproj -scheme Orchard test -only-testing:OrchardTests/UpdaterTests` downloads the latest real release and stages its app, to check the self-update download path end to end. CI doesn't run it.
 - Anything that needs Xcode signing, `devicectl` or real devices can't run in CI. Keep that logic thin, and pull parsing/decision code out into testable functions.
 - Add tests for new logic in `Core/`. Views get layout tests through `WindowHarness` when a bug is about layout; otherwise they aren't unit-tested.
 
@@ -125,25 +131,25 @@ You can also open `Package.swift` in Xcode. `swift run` works too: `AppDelegate`
 - **Run every external command through `Shell`**. It provides the login-shell PATH, cancellation and log streaming. Use absolute paths for system tools (`/usr/bin/git`, `/usr/bin/xcrun`, `/usr/bin/xcodebuild`).
 - **Concurrency:** Swift 6 language mode with strict concurrency. `AppStore` and `PipelineRunner` are `@MainActor @Observable`. Log callbacks are `@Sendable` and may be called off the main actor.
 - **Main window layout:** one three-column `NavigationSplitView`. Don't nest an `HSplitView` in a column: on macOS 26 the columns extend under the floating sidebar, so a nested horizontal split view's minimum width grows with the sidebar until the window overflows. A `VSplitView` (as in `ActivityView`) is fine. `Layout.windowMinWidth` must fit every column's minimum.
-- **App icon:** edit `Resources/AppIcon.icon` in Icon Composer (or its `icon.json`/SVGs directly). `build-app.sh` passes `actool` absolute paths, because it resolves relative ones in a helper process with a different cwd.
-- **Self-update** shows its windows non-modally (`UpdateWindow`, `AlertPresenter`), never with `runModal()`: a modal run loop started from a main-actor task blocks every other main-actor job, so all pipelines would stop until the alert is answered. It relies on the release tag format `v<VERSION>(<build>)`, a `.dmg` asset holding `Orchard.app`, and the bundle id `se.ambi.Orchard`. Changing any of these in `release.yml` or `build-app.sh` breaks updating for everyone already installed. **Install Updates Automatically** (`Updater.installsAutomatically`, defaults key `automaticallyInstallUpdates`, off by default) is the opt-in for headless Macs; the key is documented for `defaults write`, so don't rename it. `Updater.action` decides between prompting and installing. An unattended install must never show an alert per attempt or stop a running pipeline (it waits in `waitUntilIdle`), and a release whose swap failed (`failedUpdateTag`) isn't installed again, or Orchard would quit and relaunch every hour. The swap runs in a detached `/bin/sh` script (`Updater.swapScript`), not through `Shell`, because it has to outlive the app.
+- **App icon:** edit `Resources/AppIcon.icon` in Icon Composer (or its `icon.json`/SVGs directly). Xcode compiles it (`ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`).
+- **Self-update** shows its windows non-modally (`UpdateWindow`, `AlertPresenter`), never with `runModal()`: a modal run loop started from a main-actor task blocks every other main-actor job, so all pipelines would stop until the alert is answered. It relies on the release tag format `v<MARKETING_VERSION>(<build>)`, a `.dmg` asset holding `Orchard.app`, and the bundle id `se.ambi.Orchard`. Changing any of these in `release.yml`, `build-app.sh` or the project breaks updating for everyone already installed. **Install Updates Automatically** (`Updater.installsAutomatically`, defaults key `automaticallyInstallUpdates`, off by default) is the opt-in for headless Macs; the key is documented for `defaults write`, so don't rename it. `Updater.action` decides between prompting and installing. An unattended install must never show an alert per attempt or stop a running pipeline (it waits in `waitUntilIdle`), and a release whose swap failed (`failedUpdateTag`) isn't installed again, or Orchard would quit and relaunch every hour. The swap runs in a detached `/bin/sh` script (`Updater.swapScript`), not through `Shell`, because it has to outlive the app.
 - Keep `README.md` and the screenshots in `docs/` current when you change behavior or UI. The marketing site is a separate repo, [ambiapps/orchard-web](https://github.com/ambiapps/orchard-web). Update it when you add or change user-facing features.
 
 ## Fixing bugs
 
 Work every bug the same way, and do it yourself rather than asking the maintainer to check:
 
-1. **Reproduce it first**, ideally as a failing test. For UI bugs, use `WindowHarness` to recreate the state (for example, drag a split view divider with `setPosition(_:ofDividerAt:)`) and print the frames. Don't run the app against the user's real pipelines: `swift run` keeps its own defaults, but tests must use `makeTestStore()`.
+1. **Reproduce it first**, ideally as a failing test. For UI bugs, use `WindowHarness` to recreate the state (for example, drag a split view divider with `setPosition(_:ofDividerAt:)`) and print the frames. Don't run the app against the user's real pipelines: a build you run shares the installed Orchard's defaults, and tests must use `makeTestStore()`.
 2. **Find the root cause** before changing code, and fix that, not the symptom.
 3. **Write a regression test** that fails on `main` and passes with the fix. Check it really fails on `main` (for example, in a throwaway `git worktree` of `main` with just the new test copied in).
-4. **Verify the fix** with `swift test`, and for UI changes render before/after screenshots in light and dark mode (`ORCHARD_SCREENSHOTS`), then look at them.
+4. **Verify the fix** with `xcodebuild … test`, and for UI changes render before/after screenshots in light and dark mode (`TEST_RUNNER_ORCHARD_SCREENSHOTS`), then look at them.
 5. **Update this file** if the bug revealed a rule or gotcha future agents need.
 6. **Open a PR** that explains the root cause, the fix and how it was verified, with the screenshots. Have a separate agent review the PR and address its findings. Merge only if the maintainer asked you to (with a merge commit, once `Build & test` passes); otherwise leave it for them.
 
 ## Workflow
 
 - `main` is protected. Changes land only through PRs, the `Build & test` check must pass, and only the maintainer (@JagCesar) can merge. Don't try to push to `main`.
-- Work on a branch, keep each PR to one topic, and run `swift test` before pushing.
+- Work on a branch, keep each PR to one topic, and run the tests (`xcodebuild -project Orchard.xcodeproj -scheme Orchard test`) before pushing.
 - Never rebase or squash. To catch up with `main`, merge `main` into your branch. PRs are merged with merge commits.
-- **Bump the patch version in every PR.** A release is started by hand and can be cut from any merge, so every PR increments the last digit of `VERSION` (e.g. `1.0.1` → `1.0.2`); the build number in parentheses comes from CI on its own. Bump minor or major only if the maintainer asks. If `main`'s `VERSION` moved while your PR was open, merge `main` and bump again from its value, so two releases never share a version.
+- **Bump the patch version in every PR.** A release is started by hand and can be cut from any merge, so every PR increments the last digit of `MARKETING_VERSION` in `Orchard.xcconfig` (e.g. `1.0.1` → `1.0.2`); the build number in parentheses comes from CI on its own. Bump minor or major only if the maintainer asks. If `main`'s version moved while your PR was open, merge `main` and bump again from its value, so two releases never share a version.
 - For UI changes, put screenshots in the PR description: before/after for changed screens, in both light and dark mode. Orchard is macOS-only.

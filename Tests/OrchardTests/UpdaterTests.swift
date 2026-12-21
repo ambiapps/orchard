@@ -33,7 +33,7 @@ struct UpdaterTests {
         #expect(Updater.isNewer(newer, than: current))
         #expect(!Updater.isNewer(current, than: current))
         #expect(!Updater.isNewer(older, than: current))
-        // Not a bundled app (swift run): any release is worth pointing at.
+        // No current version: any release is worth pointing at.
         #expect(Updater.isNewer(current, than: nil))
     }
 
@@ -197,7 +197,7 @@ struct UpdaterTests {
         #expect(plist["CFBundleShortVersionString"] as? String == "1.0.7")
     }
 
-    /// Downloads the latest real release and stages its app: `ORCHARD_NETWORK_TESTS=1 swift test --filter Updater`.
+    /// Downloads the latest real release and stages its app: `TEST_RUNNER_ORCHARD_NETWORK_TESTS=1 xcodebuild … test -only-testing:OrchardTests/UpdaterTests`.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ORCHARD_NETWORK_TESTS"] != nil))
     func downloadsAndStagesTheLatestRelease() async throws {
         let release = try await Updater.fetchLatest()

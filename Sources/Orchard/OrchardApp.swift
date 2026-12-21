@@ -2,6 +2,33 @@ import AppKit
 import SwiftUI
 
 @main
+enum OrchardMain {
+    static func main() {
+        if AppEnvironment.isRunningTests {
+            TestHostApp.main()
+        } else {
+            OrchardApp.main()
+        }
+    }
+}
+
+enum AppEnvironment {
+    /// The tests run inside Orchard.app (their test host). The app shares its bundle id, and so its
+    /// UserDefaults, with the installed Orchard, so it must not load or run any pipelines then.
+    static let isRunningTests: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        return ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"]
+            .contains { environment[$0] != nil }
+    }()
+}
+
+/// What the test host runs instead of Orchard: no store, no updater, no windows.
+private struct TestHostApp: App {
+    var body: some Scene {
+        Settings { EmptyView() }
+    }
+}
+
 struct OrchardApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @State private var store: AppStore
@@ -50,12 +77,6 @@ struct OrchardApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        // Needed when launched as a bare executable (swift run) rather than a bundled .app.
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
-    }
-
     /// Keep polling from the menu bar after the window is closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
