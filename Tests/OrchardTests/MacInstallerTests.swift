@@ -1,0 +1,76 @@
+import Foundation
+import Testing
+@testable import Orchard
+
+struct MacInstallerTests {
+    /// A minimal app bundle: an Info.plist with `bundleID` and a file whose contents mark the build.
+    private func makeApp(_ name: String, in folder: URL, bundleID: String, build: String) throws -> URL {
+        let app = folder.appendingPathComponent(name)
+        let contents = app.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": bundleID], format: .xml, options: 0)
+        try plist.write(to: contents.appendingPathComponent("Info.plist"))
+        try build.write(to: contents.appendingPathComponent("build"), atomically: true, encoding: .utf8)
+        return app
+    }
+
+    private func build(of app: URL) throws -> String {
+        try String(contentsOf: app.appendingPathComponent("Contents/build"), encoding: .utf8)
+    }
+
+    private func apps(in folder: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+    }
+
+    @Test func installsANewAppUnderItsOwnName() throws {
+        let temp = try TemporaryDirectory()
+        try temp.makeDirectories("Build", "Applications")
+        let built = try makeApp("Overseer.app", in: temp.url.appendingPathComponent("Build"),
+                                bundleID: "se.ambi.overseer", build: "1")
+        let applications = temp.url.appendingPathComponent("Applications")
+
+        let installed = try MacInstaller.install(
+            BuiltProduct(appURL: built, bundleIdentifier: "se.ambi.overseer"), in: applications)
+
+        #expect(installed.path == applications.appendingPathComponent("Overseer.app").path)
+        #expect(try build(of: installed) == "1")
+        #expect(try apps(in: applications) == ["Overseer.app"])
+        // The build itself stays, so the run can deploy it again.
+        #expect(FileManager.default.fileExists(atPath: built.path))
+    }
+
+    @Test func replacesTheCopyWithTheSameBundleIDEvenIfRenamed() throws {
+        let temp = try TemporaryDirectory()
+        try temp.makeDirectories("Build", "Applications")
+        let applications = temp.url.appendingPathComponent("Applications")
+        try makeApp("Overseer Beta.app", in: applications, bundleID: "se.ambi.overseer", build: "old")
+        try makeApp("Other.app", in: applications, bundleID: "com.example.other", build: "other")
+        let built = try makeApp("Overseer.app", in: temp.url.appendingPathComponent("Build"),
+                                bundleID: "se.ambi.overseer", build: "new")
+
+        let installed = try MacInstaller.install(
+            BuiltProduct(appURL: built, bundleIdentifier: "se.ambi.overseer"), in: applications)
+
+        // Same path as before, so a Dock item pointing at it still works.
+        #expect(installed.path == applications.appendingPathComponent("Overseer Beta.app").path)
+        #expect(try build(of: installed) == "new")
+        #expect(try build(of: applications.appendingPathComponent("Other.app")) == "other")
+        #expect(try apps(in: applications) == ["Other.app", "Overseer Beta.app"])
+    }
+
+    @Test func aFailedInstallLeavesTheOldAppAndNoLeftovers() throws {
+        let temp = try TemporaryDirectory()
+        try temp.makeDirectories("Applications")
+        let applications = temp.url.appendingPathComponent("Applications")
+        try makeApp("Overseer.app", in: applications, bundleID: "se.ambi.overseer", build: "old")
+        let missing = temp.url.appendingPathComponent("Build/Overseer.app")
+
+        #expect(throws: DeployError.self) {
+            try MacInstaller.install(BuiltProduct(appURL: missing, bundleIdentifier: "se.ambi.overseer"),
+                                     in: applications)
+        }
+        #expect(try build(of: applications.appendingPathComponent("Overseer.app")) == "old")
+        #expect(try apps(in: applications) == ["Overseer.app"])
+    }
+}
