@@ -540,10 +540,15 @@ final class PipelineRunner: Identifiable {
                         update { $0.timings = timings }
                     }
                     do {
+                        let settings = signingSettings(for: platform, config: config, checkout: dirs.checkout)
+                        if !settings.isEmpty, let team = config.signingTeam {
+                            append(.info, "Signing Orchard with team \(team)")
+                        }
                         let product = try await Xcode.build(
                             container: config.containerPath, scheme: scheme,
                             configuration: config.configuration, platform: platform,
                             registering: newDevice?.platform == platform ? newDevice?.udid : nil,
+                            settings: settings,
                             in: dirs.checkout, derivedData: dirs.derivedData, log: build)
                         append(.success, "Built \(product.appURL.lastPathComponent) in \(Date().timeIntervalSince(buildStart).formattedDuration)")
                         return product
@@ -1229,6 +1234,22 @@ final class PipelineRunner: Identifiable {
     nonisolated static func prefixing(_ log: @escaping @Sendable (String) -> Void,
                                       with name: String) -> @Sendable (String) -> Void {
         { line in log(line.allSatisfy(\.isWhitespace) ? line : "[\(name)] \(line)") }
+    }
+
+    /// The settings that sign a Mac build of Orchard itself with the pipeline's `signingTeam`;
+    /// none for any other app, platform or pipeline. Orchard's project signs ad hoc, so CI needs
+    /// no certificate; the team is the user's own, chosen in the pipeline's settings.
+    func signingSettings(for platform: BuildPlatform, config: PipelineConfig, checkout: URL) -> [String] {
+        Self.signingSettings(for: platform, config: config, checkout: checkout,
+                             orchard: Bundle.main.bundleIdentifier ?? "se.ambi.Orchard")
+    }
+
+    nonisolated static func signingSettings(for platform: BuildPlatform, config: PipelineConfig, checkout: URL,
+                                            orchard: String) -> [String] {
+        guard platform == .macOS, let team = config.signingTeam, !team.isEmpty,
+              Xcode.builds(bundleIdentifier: orchard, container: config.containerPath, in: checkout)
+        else { return [] }
+        return Xcode.signingOverrides(team: team)
     }
 
     /// Removes Orchard's checkout and build products for this pipeline.

@@ -169,6 +169,15 @@ final class AppStore {
     }
     @ObservationIgnored private var inMemoryKnownRemote: [String] = []
 
+    /// The teams this Mac can sign a build of Orchard with, for that pipeline's settings.
+    /// Read from the keychain by `loadSigningTeams()`; tests set it themselves.
+    var signingTeams: [SigningTeam] = []
+
+    func loadSigningTeams() async {
+        guard discoversDevices else { return }
+        signingTeams = await Task.detached { SigningTeam.installed() }.value
+    }
+
     /// How often a client asks each builder which pipelines it shares.
     static let builderPollInterval: Duration = .seconds(60)
     /// How often a client asks a builder while it waits for its user to approve it.
