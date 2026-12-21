@@ -4,11 +4,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-VERSION="$(tr -d '[:space:]' < VERSION)"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
-DMG="build/Orchard-$VERSION-$BUILD_NUMBER.dmg"
 
 BUILD_NUMBER="$BUILD_NUMBER" ./scripts/build-app.sh
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Orchard.app/Contents/Info.plist)"
+DMG="build/Orchard-$VERSION-$BUILD_NUMBER.dmg"
 
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT

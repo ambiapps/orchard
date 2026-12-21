@@ -1510,8 +1510,8 @@ private final class HistoryFiles: @unchecked Sendable {
 }
 
 enum Notifier {
-    /// Notifications need a real app bundle; skip them when run via `swift run`.
-    private static var available: Bool { Bundle.main.bundleURL.pathExtension == "app" }
+    /// Tests run inside Orchard.app, but mustn't ask for permission or post notifications.
+    private static var available: Bool { !AppEnvironment.isRunningTests }
 
     static func requestAuthorization() {
         guard available else { return }

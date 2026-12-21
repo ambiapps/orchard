@@ -10,13 +10,13 @@ A macOS app that watches a git branch and, whenever it moves, builds the app and
 ./scripts/build-app.sh --install
 ```
 
-This builds `build/Orchard.app` and copies it to `~/Applications`. You can also open `Package.swift` in Xcode and run it.
+This builds `build/Orchard.app` and copies it to `~/Applications`. You can also open `Orchard.xcodeproj` in Xcode and run it, or point an Orchard pipeline at this repo with the `Orchard` scheme.
 
-Run the tests with `swift test`. CI runs them, plus the app bundle build, on every pull request.
+Run the tests with `xcodebuild -project Orchard.xcodeproj -scheme Orchard test` (or ⌘U in Xcode). CI runs them, plus the app bundle build, on every pull request.
 
 ## Releases
 
-Running the [Release workflow](.github/workflows/release.yml) from the Actions tab builds a DMG from `main` (`./scripts/build-dmg.sh`) and publishes it as a [GitHub release](https://github.com/ambiapps/orchard/releases) tagged `v<version>(<build>)`, e.g. `v1.0.0(42)`. The version comes from [`VERSION`](VERSION); the build number is the CI run number. The app is ad-hoc signed, not notarized, so after the first launch attempt allow it in **System Settings › Privacy & Security › Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Orchard.app`).
+Running the [Release workflow](.github/workflows/release.yml) from the Actions tab builds a DMG from `main` (`./scripts/build-dmg.sh`) and publishes it as a [GitHub release](https://github.com/ambiapps/orchard/releases) tagged `v<version>(<build>)`, e.g. `v1.0.0(42)`. The version is `MARKETING_VERSION` in [`Orchard.xcconfig`](Orchard.xcconfig); the build number is the CI run number. The app is ad-hoc signed, not notarized, so after the first launch attempt allow it in **System Settings › Privacy & Security › Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Orchard.app`).
 
 Orchard checks for a new release each time it starts. When one is out it shows a small **Update Available** window with a link to the release notes: **Install and Relaunch** downloads the DMG, replaces the app in place and reopens it; **Skip This Version** stops the reminders for that release. **Check for Updates…** is in the app menu and the menu bar menu. Self-updating needs write access to the folder Orchard lives in; otherwise the pop-up links to the download.
 

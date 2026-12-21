@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import Observation
 
-/// A release version: the marketing version from `VERSION` plus CI's build number, as in the
+/// A release version: the marketing version (`MARKETING_VERSION` in `Orchard.xcconfig`) plus CI's build number, as in the
 /// release tag `v1.0.6(7)` or the bundle's `CFBundleShortVersionString`/`CFBundleVersion`.
 struct AppVersion: Comparable, CustomStringConvertible, Sendable {
     let components: [Int]
