@@ -87,6 +87,8 @@ final class PipelineRunner: Identifiable {
     enum RegistrationState: Equatable { case requesting, requested }
     /// Builder: a client's device was registered while a run was going; build again after it.
     @ObservationIgnored private var rebuildQueued = false
+    /// A rebuild or a run for new devices is waiting; both live only in memory.
+    var hasQueuedWork: Bool { rebuildQueued || !newDevices.isEmpty }
     private(set) var lastCheck: Date?
     private(set) var nextCheck: Date?
     private(set) var lastError: String?

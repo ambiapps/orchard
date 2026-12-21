@@ -536,6 +536,15 @@ final class AppStore {
     var anyEnabled: Bool { pipelines.contains { $0.config.isEnabled } }
     var anyBusy: Bool { pipelines.contains { $0.status.isBusy } }
 
+    /// Whether quitting now would lose work: a pipeline is busy, or has a rebuild queued in memory.
+    var anyBusyOrQueued: Bool { anyBusy || pipelines.contains(where: \.hasQueuedWork) }
+
+    /// Waits for pending log and history writes, before Orchard quits.
+    func flushLogs() {
+        PipelineHistory.flushAll()
+        deviceLog?.flush()
+    }
+
     @discardableResult
     func addPipeline() -> PipelineRunner {
         var config = PipelineConfig()

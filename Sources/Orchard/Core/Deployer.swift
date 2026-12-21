@@ -86,11 +86,10 @@ enum Deployer {
     }
 }
 
-/// Puts a Mac build in /Applications, in place of the copy already there, so there's one copy
-/// of the app (as on a phone) and Dock items and Login Items keep pointing at it.
-/// Relaunches Orchard into a build of itself that a pipeline installed: waits until no pipeline
-/// is building or deploying (so the run that installed it is finished and saved), then starts a
-/// helper that opens the new app once this process has exited, and quits.
+/// Relaunches Orchard into a build of itself that a pipeline installed in /Applications (like any
+/// Mac app, so a copy running from elsewhere, such as ~/Applications, is left as it is): waits
+/// until no pipeline is busy or has work queued (so the run that installed it is finished and
+/// saved), then starts a helper that opens the new app once this process has exited, and quits.
 @MainActor
 final class SelfRelauncher {
     /// Set by the app at launch; nil in tests, where nothing relaunches.
@@ -125,6 +124,8 @@ final class SelfRelauncher {
                 try relaunch(app)
             } catch {
                 NSLog("Orchard: couldn't relaunch into %@: %@", app.path, error.localizedDescription)
+                Notifier.post(title: "Couldn't relaunch Orchard",
+                              body: "The new build is in \(app.path). Quit Orchard and open it.")
             }
         }
     }
@@ -133,7 +134,6 @@ final class SelfRelauncher {
     func settled() async { await waiting?.value }
 
     static func quitAndOpen(_ app: URL) throws {
-        PipelineHistory.flushAll()
         try startOpener(for: app)
         NSApp.terminate(nil)
     }
@@ -159,6 +159,8 @@ final class SelfRelauncher {
         """#
 }
 
+/// Puts a Mac build in /Applications, in place of the copy already there, so there's one copy
+/// of the app (as on a phone) and Dock items and Login Items keep pointing at it.
 enum MacInstaller {
     static let applicationsFolder = URL(fileURLWithPath: "/Applications", isDirectory: true)
 
