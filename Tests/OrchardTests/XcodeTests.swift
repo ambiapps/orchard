@@ -131,4 +131,23 @@ struct XcodeTests {
         #expect(Xcode.displayName(forContainer: "") == "Package.swift")
         #expect(Xcode.displayName(forContainer: "App.xcodeproj") == "App.xcodeproj")
     }
+
+    /// The settings column reads the pipeline's checkout, which is at the built commit, and only
+    /// falls back to the user's clone, which Orchard only fetches, before the first run.
+    @Test func settingsReadThePipelinesCheckoutOnceThereIsOne() throws {
+        let dir = try TemporaryDirectory()
+        try dir.makeDirectories("clone", "checkout")
+        let clone = dir.url.appendingPathComponent("clone"), checkout = dir.url.appendingPathComponent("checkout")
+        #expect(PipelineRunner.settingsSource(repo: clone, checkout: checkout) == clone)
+        try dir.write("checkout/.git", "gitdir: /somewhere\n")
+        #expect(PipelineRunner.settingsSource(repo: clone, checkout: checkout) == checkout)
+    }
+
+    @Test func replacesAPackageSwiftThatBecameOneProject() {
+        #expect(PipelineRunner.replacementContainer(for: "", in: ["Orchard.xcodeproj"]) == "Orchard.xcodeproj")
+        #expect(PipelineRunner.replacementContainer(for: "", in: ["Orchard.xcodeproj", ""]) == nil)
+        #expect(PipelineRunner.replacementContainer(for: "", in: ["A.xcodeproj", "B.xcodeproj"]) == nil)
+        #expect(PipelineRunner.replacementContainer(for: "App.xcodeproj", in: ["Other.xcodeproj"]) == nil)
+        #expect(PipelineRunner.replacementContainer(for: nil, in: ["Orchard.xcodeproj"]) == nil)
+    }
 }

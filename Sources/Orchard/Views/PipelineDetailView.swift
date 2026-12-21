@@ -138,9 +138,9 @@ struct PipelineSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle(runner.config.name)
         .navigationSubtitle(runner.statusLabel)
-        .task(id: runner.config.repoPath) { await loadRepository() }
-        .task(id: [runner.config.repoPath, runner.config.containerPath].compactMap { $0 }) {
-            buildsOrchard = runner.config.repoURL.map {
+        .task(id: [runner.config.repoPath, runner.config.lastAttemptedCommit].compactMap { $0 }) { await loadRepository() }
+        .task(id: [runner.config.repoPath, runner.config.containerPath, runner.config.lastAttemptedCommit].compactMap { $0 }) {
+            buildsOrchard = runner.settingsSource.map {
                 Xcode.builds(bundleIdentifier: Bundle.main.bundleIdentifier ?? "se.ambi.Orchard",
                              container: runner.config.containerPath, in: $0)
             } ?? false
@@ -259,8 +259,11 @@ struct PipelineSettingsView: View {
     private func loadRepository() async {
         guard let repo = runner.config.repoURL else { return }
         remoteURL = await Git.remoteURL(in: repo)
-        containers = Xcode.findContainers(in: repo)
+        containers = Xcode.findContainers(in: runner.settingsSource ?? repo)
         if runner.config.containerPath == nil { runner.config.containerPath = containers.first }
+        if let replacement = PipelineRunner.replacementContainer(for: runner.config.containerPath, in: containers) {
+            runner.config.containerPath = replacement
+        }
 
         loadingBranches = true
         defer { loadingBranches = false }
@@ -279,7 +282,7 @@ struct PipelineSettingsView: View {
         guard let repo = runner.config.repoURL, runner.config.containerPath != nil else { return }
         loadingSchemes = true
         defer { loadingSchemes = false }
-        schemes = (try? await Xcode.schemes(container: runner.config.containerPath, in: repo)) ?? []
+        schemes = (try? await Xcode.schemes(container: runner.config.containerPath, in: runner.settingsSource ?? repo)) ?? []
         if runner.config.scheme == nil, !schemes.isEmpty {
             let repoName = repo.lastPathComponent.lowercased()
             runner.config.scheme = schemes.first { $0.lowercased() == repoName } ?? schemes.first

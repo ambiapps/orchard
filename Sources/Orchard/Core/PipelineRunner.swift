@@ -1242,6 +1242,26 @@ final class PipelineRunner: Identifiable {
         { line in log(line.allSatisfy(\.isWhitespace) ? line : "[\(name)] \(line)") }
     }
 
+    /// Where the settings column reads projects, schemes and the project file from: the
+    /// pipeline's own checkout of the branch once a run made one, since that's what gets built.
+    /// The user's clone is only fetched, never updated, so its files can be far behind.
+    var settingsSource: URL? {
+        config.repoURL.map { Self.settingsSource(repo: $0, checkout: Paths.pipeline(config.id).checkout) }
+    }
+
+    nonisolated static func settingsSource(repo: URL, checkout: URL) -> URL {
+        // A worktree has a `.git` file; a half-made folder without one isn't a checkout.
+        FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path) ? checkout : repo
+    }
+
+    /// The project to build when the saved one is gone from `containers`: a pipeline saved while
+    /// the repository had only a Package.swift ("") keeps working through xcodebuild's own
+    /// lookup once that's replaced by one project, but should name that project. Nil otherwise.
+    nonisolated static func replacementContainer(for saved: String?, in containers: [String]) -> String? {
+        guard saved == "", !containers.contains(""), containers.count == 1 else { return nil }
+        return containers[0]
+    }
+
     /// The settings that sign a Mac build of Orchard itself with the pipeline's `signingTeam`;
     /// none for any other app, platform or pipeline. Orchard's project signs ad hoc, so CI needs
     /// no certificate; the team is the user's own, chosen in the pipeline's settings.
