@@ -159,6 +159,10 @@ struct PipelineConfig: Codable, Hashable, Identifiable, Sendable {
     /// Client: the builder's branch to install instead of the one the builder follows; nil for
     /// that one. Optional so older saved configs decode.
     var remoteBranch: String?
+    /// A pipeline that builds Orchard itself: the team (`SigningTeam.id`) whose Apple Development
+    /// certificate signs its Mac builds, instead of the project's ad-hoc signing. Kept here, not
+    /// in the public repository. Optional so older saved configs decode.
+    var signingTeam: String?
 
     /// Last commit installed on every device (launching it may have failed, e.g. on a locked phone).
     var lastDeployedCommit: String?

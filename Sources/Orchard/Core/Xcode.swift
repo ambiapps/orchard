@@ -64,7 +64,7 @@ enum Xcode {
     /// (`-allowProvisioningDeviceRegistration`), and a generic destination has none.
     static func build(
         container: String?, scheme: String, configuration: String, platform: BuildPlatform,
-        registering udid: String? = nil,
+        registering udid: String? = nil, settings: [String] = [],
         in checkout: URL, derivedData: URL,
         log: @escaping @Sendable (String) -> Void
     ) async throws -> BuiltProduct {
@@ -80,7 +80,7 @@ enum Xcode {
 
         removeCompilationCache(derivedData: derivedData)
         let buildStart = Date()
-        try await Shell.run("/usr/bin/xcodebuild", common + buildSettingOverrides + ["build"],
+        try await Shell.run("/usr/bin/xcodebuild", common + buildSettingOverrides + settings + ["build"],
                             in: checkout, onLine: log)
 
         // `-showBuildSettings` reloads the whole workspace, which can take a minute for big ones.
