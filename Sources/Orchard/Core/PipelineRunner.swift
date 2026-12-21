@@ -51,6 +51,12 @@ final class PipelineRunner: Identifiable {
                     Task { await checkBranches() }
                 }
             }
+            // A new signing team for a build of Orchard: build the deployed commit again with it,
+            // after the run that's going if there is one.
+            if config.signingTeam != oldValue.signingTeam, config.isEnabled, !config.isRemote {
+                rebuildQueued = true
+                if runTask == nil { Task { await rebuildIfQueued() } }
+            }
             if config.remoteBranch != oldValue.remoteBranch {
                 saidWaiting = false
                 lastError = nil

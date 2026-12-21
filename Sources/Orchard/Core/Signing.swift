@@ -24,24 +24,41 @@ struct SigningTeam: Hashable, Sendable, Identifiable {
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let identities = result as? [SecIdentity] else { return [] }
-        let subjects = identities.compactMap { identity -> [String: String]? in
+        let certificates = identities.compactMap { identity -> Certificate? in
             var certificate: SecCertificate?
-            guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate else { return nil }
-            return subject(of: certificate)
+            guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate,
+                  let subject = subject(of: certificate) else { return nil }
+            return Certificate(subject: subject, expires: expiry(of: certificate))
         }
-        return teams(fromSubjects: subjects)
+        return teams(from: certificates)
     }
 
-    /// One team per team ID, from certificate subjects (keys `CN`, `OU`, `O`); only Apple
-    /// Development certificates count, since those are what automatic signing uses.
-    static func teams(fromSubjects subjects: [[String: String]]) -> [SigningTeam] {
+    /// What `teams(from:)` needs of a certificate: its subject (keys `CN`, `OU`, `O`) and when it
+    /// expires.
+    struct Certificate {
+        var subject: [String: String]
+        var expires: Date?
+    }
+
+    /// One team per team ID; only Apple Development certificates that haven't expired count,
+    /// since those are what automatic signing uses.
+    static func teams(from certificates: [Certificate], now: Date = Date()) -> [SigningTeam] {
         var teams: [String: SigningTeam] = [:]
-        for subject in subjects {
+        for certificate in certificates where certificate.expires.map({ $0 > now }) ?? true {
+            let subject = certificate.subject
             guard subject["CN"]?.hasPrefix("Apple Development:") == true,
                   let id = subject["OU"], !id.isEmpty else { continue }
             teams[id] = SigningTeam(id: id, name: subject["O"] ?? id)
         }
         return teams.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
+    private static func expiry(of certificate: SecCertificate) -> Date? {
+        let key = kSecOIDX509V1ValidityNotAfter
+        guard let values = SecCertificateCopyValues(certificate, [key] as CFArray, nil) as? [CFString: Any],
+              let entry = values[key] as? [CFString: Any],
+              let seconds = entry[kSecPropertyKeyValue] as? NSNumber else { return nil }
+        return Date(timeIntervalSinceReferenceDate: seconds.doubleValue)
     }
 
     private static func subject(of certificate: SecCertificate) -> [String: String]? {

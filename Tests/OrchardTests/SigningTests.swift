@@ -8,14 +8,23 @@ struct SigningTests {
     private static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    @Test func listsOneTeamPerAppleDevelopmentCertificateTeam() {
-        let teams = SigningTeam.teams(fromSubjects: [
-            ["CN": "Apple Development: Ada Lovelace (1111111111)", "OU": "ABCDE12345", "O": "Ada Lovelace"],
-            ["CN": "Apple Development: Ada Lovelace (2222222222)", "OU": "ABCDE12345", "O": "Ada Lovelace"],
-            ["CN": "Apple Development: Ada Lovelace (2222222222)", "OU": "ZYXWV98765", "O": "Analytical Engines AB"],
-            ["CN": "Developer ID Application: Ada Lovelace (ABCDE12345)", "OU": "QQQQQ11111", "O": "Ada Lovelace"],
-            ["CN": "Apple Development: No Team", "O": "No Team"],
-        ])
+    @Test func listsOneTeamPerValidAppleDevelopmentCertificate() {
+        let now = Date()
+        func certificate(_ cn: String, _ ou: String?, _ o: String, expires: Date? = nil) -> SigningTeam.Certificate {
+            var subject = ["CN": cn, "O": o]
+            subject["OU"] = ou
+            return SigningTeam.Certificate(subject: subject, expires: expires)
+        }
+        let teams = SigningTeam.teams(from: [
+            certificate("Apple Development: Ada Lovelace (1111111111)", "ABCDE12345", "Ada Lovelace"),
+            certificate("Apple Development: Ada Lovelace (2222222222)", "ABCDE12345", "Ada Lovelace",
+                        expires: now.addingTimeInterval(86400)),
+            certificate("Apple Development: Ada Lovelace (2222222222)", "ZYXWV98765", "Analytical Engines AB"),
+            certificate("Developer ID Application: Ada Lovelace (ABCDE12345)", "QQQQQ11111", "Ada Lovelace"),
+            certificate("Apple Development: No Team", nil, "No Team"),
+            certificate("Apple Development: Ada Lovelace (3333333333)", "EXPRD00000", "Expired Team",
+                        expires: now.addingTimeInterval(-86400)),
+        ], now: now)
         #expect(teams == [SigningTeam(id: "ABCDE12345", name: "Ada Lovelace"),
                           SigningTeam(id: "ZYXWV98765", name: "Analytical Engines AB")])
     }
