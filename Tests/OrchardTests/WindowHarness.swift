@@ -51,6 +51,11 @@ final class WindowHarness {
 /// A window AppKit doesn't pull back onto a screen, so tests can lay it out out of sight.
 final class OffscreenWindow: NSWindow {
     static let origin = NSPoint(x: -20_000, y: -20_000)
+    /// AppKit slides a window onto the screen to show a sheet (an alert) attached to it; it stays put.
+    override func setFrameOrigin(_ point: NSPoint) {
+        guard point == Self.origin else { return }
+        super.setFrameOrigin(point)
+    }
     /// Keeps the window where it was put, but still caps its size at the screen's as AppKit does
     /// for on-screen windows, so layouts match what an on-screen window would get.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {

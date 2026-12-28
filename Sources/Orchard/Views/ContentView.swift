@@ -18,6 +18,7 @@ enum Layout {
 struct ContentView: View {
     @Environment(AppStore.self) private var store
     @State private var selection: UUID?
+    @State private var confirmation: Confirmation?
 
     var body: some View {
         NavigationSplitView {
@@ -26,7 +27,7 @@ struct ContentView: View {
                     PipelineRow(runner: runner)
                         .tag(runner.id)
                         .contextMenu {
-                            Button("Delete", role: .destructive) { delete(runner) }
+                            Button("Delete…", role: .destructive) { confirmDelete(runner) }
                         }
                 }
             }
@@ -75,17 +76,48 @@ struct ContentView: View {
             if selection == nil { selection = store.pipelines.first?.id }
         }
         .onDeleteCommand {
-            if let runner = selectedRunner { delete(runner) }
+            if let runner = selectedRunner { confirmDelete(runner) }
         }
+        .confirming($confirmation)
     }
 
     private var selectedRunner: PipelineRunner? {
         store.pipelines.first { $0.id == selection }
     }
 
-    private func delete(_ runner: PipelineRunner) {
-        if selection == runner.id { selection = nil }
-        store.remove(runner)
+    /// Both ways to delete ask first, and delete the pipeline they asked about.
+    private func confirmDelete(_ runner: PipelineRunner) {
+        confirmation = .deleting(runner, sharesBuilds: store.sharesBuilds) {
+            // It may have gone meanwhile, with its builder.
+            guard store.pipelines.contains(where: { $0 === runner }) else { return }
+            if selection == runner.id { selection = nil }
+            store.remove(runner)
+        }
+    }
+}
+
+extension Confirmation {
+    /// What `PipelineRunner.cleanUp()` deletes: the pipeline's folder, with its checkout, build
+    /// products, downloads and shared builds. Run logs in ~/Library/Logs stay.
+    @MainActor static func deleting(_ runner: PipelineRunner, sharesBuilds: Bool,
+                         perform: @escaping @MainActor () -> Void) -> Confirmation {
+        Confirmation(title: "Delete “\(runner.config.name)”?",
+                     message: deletionMessage(isRunning: runner.status.isBusy, isRemote: runner.config.isRemote,
+                                              sharesBuilds: sharesBuilds),
+                     button: "Delete", perform: perform)
+    }
+
+    static func deletionMessage(isRunning: Bool, isRemote: Bool, sharesBuilds: Bool) -> String {
+        var lines: [String] = []
+        if isRunning { lines.append("It's running now, and the run will be stopped.") }
+        if isRemote {
+            lines.append("Its settings and the builds it downloaded are deleted.")
+        } else {
+            lines.append("Its settings, checkout and builds are deleted.")
+            if sharesBuilds { lines.append("Other Macs can no longer download its builds.") }
+        }
+        lines.append("This can't be undone.")
+        return lines.joined(separator: " ")
     }
 }
 
