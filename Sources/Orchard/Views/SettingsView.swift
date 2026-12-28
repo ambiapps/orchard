@@ -143,20 +143,28 @@ struct SettingsView: View {
             message: "This Mac stops getting builds from it. Its pipelines stay here until you delete them.",
             button: "Remove") {
             // Rows may have moved meanwhile: remove the one with this link.
-            if let index = store.builderLinks.firstIndex(of: link) { store.removeBuilderLink(at: index) }
+            if store.builderLinks.indices.contains(index), store.builderLinks[index] == link {
+                store.removeBuilderLink(at: index)
+            } else if let moved = store.builderLinks.firstIndex(of: link) {
+                store.removeBuilderLink(at: moved)
+            }
         }
     }
 
-    /// A new token loses this Mac's approval on every builder, so ask first when others approved it.
+    /// A new token loses this Mac's approval on every builder, so ask first when there are others
+    /// that may have approved it or shown its code, reachable right now or not.
     private func askAgain() {
-        let approved = store.builderLinks.compactMap { link -> String? in
-            guard case .connected(let name, _) = store.builderStatus(for: link) else { return nil }
-            return name
+        let others = store.builderLinks.compactMap { link -> String? in
+            switch store.builderStatus(for: link) {
+            case .none, .invalidLink, .declined: return nil
+            case .connected(let name, _): return name
+            default: return BuilderLink(link)?.baseURL.host() ?? link
+            }
         }
-        guard !approved.isEmpty else { return store.requestApprovalAgain() }
+        guard !others.isEmpty else { return store.requestApprovalAgain() }
         confirmation = Confirmation(
             title: "Ask again with a new code?",
-            message: "This Mac gets a new code, and \(ListFormatter.localizedString(byJoining: approved)) "
+            message: "This Mac gets a new code, and \(ListFormatter.localizedString(byJoining: others)) "
                 + "will have to approve it again before it gets their builds.",
             button: "Ask Again") { store.requestApprovalAgain() }
     }
@@ -250,7 +258,10 @@ private struct AppStoreConnectKeyRow: View {
                         title: "Remove App Store Connect key \(key.keyID)?",
                         message: "Approved Macs can no longer ask to register their devices, and the key is "
                             + "deleted from this Mac. To add it again, you need its .p8 file.",
-                        button: "Remove") { store.removeAppStoreConnectKey() }
+                        button: "Remove") {
+                            // Only the key it asked about.
+                            if store.appStoreConnectKey?.keyID == key.keyID { store.removeAppStoreConnectKey() }
+                        }
                 }
             } label: {
                 Text("App Store Connect key \(key.keyID)")

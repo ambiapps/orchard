@@ -194,7 +194,9 @@ struct PipelineDeletionTests {
         let local = Confirmation.deleting(runner, sharesBuilds: false) {}
         #expect(local.title == "Delete “Ambre”?")
         #expect(local.message == "Its settings, checkout and builds are deleted. This can't be undone.")
-        #expect(Confirmation.deleting(runner, sharesBuilds: true) {}.message
+        // Clients never saw a pipeline that isn't set up.
+        #expect(Confirmation.deleting(runner, sharesBuilds: true) {}.message == local.message)
+        #expect(Confirmation.deletionMessage(isRunning: false, isRemote: false, sharesBuilds: true)
             == "Its settings, checkout and builds are deleted. Other Macs can no longer download its builds. This can't be undone.")
         #expect(Confirmation.deletionMessage(isRunning: true, isRemote: false, sharesBuilds: false)
             == "It's running now, and the run will be stopped. Its settings, checkout and builds are deleted. This can't be undone.")

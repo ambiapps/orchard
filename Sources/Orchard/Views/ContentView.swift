@@ -98,12 +98,13 @@ struct ContentView: View {
 
 extension Confirmation {
     /// What `PipelineRunner.cleanUp()` deletes: the pipeline's folder, with its checkout, build
-    /// products, downloads and shared builds. Run logs in ~/Library/Logs stay.
+    /// products, downloads and shared builds. Run logs in ~/Library/Logs stay. Clients only ever
+    /// saw a pipeline that's set up (`AppStore.listSharedPipelines`).
     @MainActor static func deleting(_ runner: PipelineRunner, sharesBuilds: Bool,
-                         perform: @escaping @MainActor () -> Void) -> Confirmation {
+                                    perform: @escaping @MainActor () -> Void) -> Confirmation {
         Confirmation(title: "Delete “\(runner.config.name)”?",
                      message: deletionMessage(isRunning: runner.status.isBusy, isRemote: runner.config.isRemote,
-                                              sharesBuilds: sharesBuilds),
+                                              sharesBuilds: sharesBuilds && runner.missingSetup == nil),
                      button: "Delete", perform: perform)
     }
 

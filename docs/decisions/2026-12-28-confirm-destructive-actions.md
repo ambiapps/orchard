@@ -13,7 +13,7 @@ source: ambiapps/orchard#44
 Every action that deletes something the user can't easily get back asks first, in an alert that
 names the item and says what's lost: deleting a pipeline (Delete key, Edit > Delete and the context
 menu), removing an approved client, declining a pairing request, removing the App Store Connect
-key, removing a builder link that isn't empty, asking a builder again when other builders approved
+key, removing a builder link that isn't empty, asking a builder again when other builders may have approved
 this Mac, and clearing a pipeline's log. The alert has a destructive button and Cancel; Escape
 cancels and Return doesn't confirm. It acts on the item it was opened for, whatever the selection
 is by then. The confirmation is in the views; the `AppStore` and `PipelineRunner` methods act
