@@ -209,6 +209,7 @@ extension DeployOutcome {
 
 private struct LogView: View {
     let runner: PipelineRunner
+    @State private var confirmation: Confirmation?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -220,7 +221,14 @@ private struct LogView: View {
                     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                     NSWorkspace.shared.open(dir)
                 }
-                Button("Clear", systemImage: "trash") { runner.clearLog() }
+                Button("Clear", systemImage: "trash") {
+                    confirmation = Confirmation(
+                        title: "Clear the log of “\(runner.config.name)”?",
+                        message: "Its lines are deleted from this window and from the saved log. "
+                            + "The deploy list and the run logs in the Logs folder stay.",
+                        button: "Clear") { runner.clearLog() }
+                }
+                .disabled(runner.log.isEmpty)
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
@@ -255,6 +263,7 @@ private struct LogView: View {
             }
             .background(Color(nsColor: .textBackgroundColor))
         }
+        .confirming($confirmation)
     }
 
     private func color(for level: LogLine.Level) -> Color {

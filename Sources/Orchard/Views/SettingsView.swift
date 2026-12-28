@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// The app-wide settings window (Orchard → Settings…).
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
+    @State private var confirmation: Confirmation?
 
     var body: some View {
         @Bindable var store = store
@@ -43,17 +44,22 @@ struct SettingsView: View {
                         Text(error).foregroundStyle(.red).font(.callout)
                     }
                     ForEach(store.pairingRequests) { request in
-                        PairingRequestRow(request: request)
+                        PairingRequestRow(request: request, confirmation: $confirmation)
                     }
                     ForEach(store.approvedClients) { client in
                         LabeledContent {
-                            Button("Remove") { store.removeClient(client) }
+                            Button("Remove…") {
+                                confirmation = Confirmation(
+                                    title: "Remove “\(client.name)”?",
+                                    message: "It can no longer download this Mac's builds until you approve it again with the code it shows.",
+                                    button: "Remove") { store.removeClient(client) }
+                            }
                         } label: {
                             Text(client.name)
                             Text("Approved \(client.approvedAt.formatted(date: .abbreviated, time: .omitted))")
                         }
                     }
-                    AppStoreConnectKeyRow()
+                    AppStoreConnectKeyRow(confirmation: $confirmation)
                 }
             } header: {
                 Text("Builder")
@@ -80,7 +86,7 @@ struct SettingsView: View {
                                   prompt: Text("http://office-mac.local:8642"))
                             .autocorrectionDisabled()
                         if store.builderLinks.count > 1 || !link.isEmpty {
-                            Button("Remove Builder", systemImage: "minus.circle") { store.removeBuilderLink(at: index) }
+                            Button("Remove Builder", systemImage: "minus.circle") { removeBuilder(at: index, link: link) }
                                 .buttonStyle(.borderless)
                                 .labelStyle(.iconOnly)
                                 .help("Remove this builder")
@@ -104,7 +110,7 @@ struct SettingsView: View {
                                 .font(.callout)
                             if store.builderStatus(for: link) == .declined {
                                 Spacer()
-                                Button("Ask Again") { store.requestApprovalAgain() }
+                                Button("Ask Again…") { askAgain() }
                             }
                         }
                     }
@@ -124,6 +130,43 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
+        .confirming($confirmation)
+    }
+
+    /// An empty row goes at once; a builder's link asks first.
+    private func removeBuilder(at index: Int, link: String) {
+        let address = link.trimmingCharacters(in: .whitespaces)
+        guard !address.isEmpty else { return store.removeBuilderLink(at: index) }
+        let name = BuilderLink(address)?.baseURL.host() ?? address
+        confirmation = Confirmation(
+            title: "Remove “\(name)”?",
+            message: "This Mac stops getting builds from it. Its pipelines stay here until you delete them.",
+            button: "Remove") {
+            // Rows may have moved meanwhile: remove the one with this link.
+            if store.builderLinks.indices.contains(index), store.builderLinks[index] == link {
+                store.removeBuilderLink(at: index)
+            } else if let moved = store.builderLinks.firstIndex(of: link) {
+                store.removeBuilderLink(at: moved)
+            }
+        }
+    }
+
+    /// A new token loses this Mac's approval on every builder, so ask first when there are others
+    /// that may have approved it or shown its code, reachable right now or not.
+    private func askAgain() {
+        let others = store.builderLinks.compactMap { link -> String? in
+            switch store.builderStatus(for: link) {
+            case .none, .invalidLink, .declined: return nil
+            case .connected(let name, _): return name
+            default: return BuilderLink(link)?.baseURL.host() ?? link
+            }
+        }
+        guard !others.isEmpty else { return store.requestApprovalAgain() }
+        confirmation = Confirmation(
+            title: "Ask again with a new code?",
+            message: "This Mac gets a new code, and \(ListFormatter.localizedString(byJoining: others)) "
+                + "will have to approve it again before it gets their builds.",
+            button: "Ask Again") { store.requestApprovalAgain() }
     }
 
     private func footer(_ text: String) -> some View {
@@ -151,6 +194,7 @@ struct SettingsView: View {
 private struct PairingRequestRow: View {
     @Environment(AppStore.self) private var store
     let request: PairingRequest
+    @Binding var confirmation: Confirmation?
     @State private var code = ""
     @State private var wrongCode = false
 
@@ -171,7 +215,13 @@ private struct PairingRequestRow: View {
                     .onSubmit(approve)
                     .onChange(of: code) { wrongCode = false }
                 Spacer()
-                Button("Decline") { store.decline(request) }
+                Button("Decline…") {
+                    confirmation = Confirmation(
+                        title: "Decline “\(request.name)”?",
+                        message: "It can't download this Mac's builds, and you won't be asked about it again. "
+                            + "Only that Mac can ask again, with a new code.",
+                        button: "Decline") { store.decline(request) }
+                }
                 Button("Approve", action: approve)
                     .disabled(code.filter { $0.isASCII && $0.isNumber }.count != 6)
             }
@@ -191,6 +241,7 @@ private struct PairingRequestRow: View {
 /// The builder's App Store Connect API key, with which it registers clients' devices.
 private struct AppStoreConnectKeyRow: View {
     @Environment(AppStore.self) private var store
+    @Binding var confirmation: Confirmation?
     @State private var issuerID = ""
     @State private var keyID = ""
     @State private var privateKey: String?
@@ -202,7 +253,16 @@ private struct AppStoreConnectKeyRow: View {
     var body: some View {
         if let key = store.appStoreConnectKey {
             LabeledContent {
-                Button("Remove") { store.removeAppStoreConnectKey() }
+                Button("Remove…") {
+                    confirmation = Confirmation(
+                        title: "Remove App Store Connect key \(key.keyID)?",
+                        message: "Approved Macs can no longer ask to register their devices, and the key is "
+                            + "deleted from this Mac. To add it again, you need its .p8 file.",
+                        button: "Remove") {
+                            // Only the key it asked about.
+                            if store.appStoreConnectKey?.keyID == key.keyID { store.removeAppStoreConnectKey() }
+                        }
+                }
             } label: {
                 Text("App Store Connect key \(key.keyID)")
                 Text("Approved Macs can ask to register their devices")
